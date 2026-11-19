@@ -352,29 +352,14 @@ Android. The emulator transport should exercise the real PSBT signing adapter
 without appearing as a signer option in production builds. USB and Bluetooth
 are separate physical-device checks.
 
-For the initial address check, publish Speculos's HTTP port on host
+Commit `f2c38a6` preserves the Android address verification and CPFP experiment,
+including its buttons and isolated Core fixture. It verified approval and
+cancellation, and Core 31 accepted and mined the signed v3 package through
+`submitpackage` (the `testmempoolaccept` path rejected its zero-fee parent).
+Keep the development-only Speculos transport for the real wallet flow, not the
+one-off test UI. To enable the transport, publish Speculos on host
 `127.0.0.1:5000` and start Metro with
-`EXPO_PUBLIC_REWIND_SPECULOS=1 npm run start -- --localhost`. In the Android
-development build, open **Wallets > Verify address in Speculos**. Approve or
-cancel in the Speculos web UI. This check does not create a wallet or sign a
-transaction.
-
-The **Sign test CPFP** button sends a real v3 PSBT to the same adapter. To run
-it, build `dist/` with `npm run build:src`, then start a fresh isolated node and
-the fixture service:
-
-```sh
-docker run --rm -d --name rewind-ledger-speculos-core --network none \
-  --tmpfs /tmp/rewind-ledger-core:mode=1777 --entrypoint bitcoind \
-  bitcoin/bitcoin:31.0 -regtest -datadir=/tmp/rewind-ledger-core -server=1 \
-  -txindex=1 -rpcuser=review -rpcpassword=review -fallbackfee=0.00002
-node test/manual/speculos-cpfp.cjs
-```
-
-The service listens only on host `127.0.0.1:5001`. It constructs a test package,
-then checks and mines the signed result on the isolated node. On Core 31 the
-`testmempoolaccept` path rejected this zero-fee parent, so the test uses
-`submitpackage`. The phone never broadcasts the fixture or updates a wallet.
+`EXPO_PUBLIC_REWIND_SPECULOS=1 npm run start -- --localhost`.
 
 HWW mode can simplify Advanced to one active account, compatible inputs and
 automatic same-policy change. Mixed-account transactions are out of scope, not
