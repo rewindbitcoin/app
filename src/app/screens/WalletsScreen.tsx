@@ -35,6 +35,15 @@ import { Wallet, Wallets, walletTitle } from '../lib/wallets';
 import { useLocalization } from '../hooks/useLocalization';
 import { batchedUpdates } from '~/common/lib/batchedUpdates';
 import TermsModal from '../components/TermsModal';
+
+const SpeculosTestButton =
+  __DEV__ &&
+  Platform.OS === 'android' &&
+  process.env.EXPO_PUBLIC_REWIND_SPECULOS === '1'
+    ? (require('../components/SpeculosTestButton')
+        .default as typeof import('../components/SpeculosTestButton').default)
+    : null;
+
 cssInterop(Svg, {
   className: {
     target: 'style',
@@ -358,6 +367,7 @@ const WalletsScreen = () => {
             handleExtraPadding();
           }}
         >
+          {!dangerMode && SpeculosTestButton && <SpeculosTestButton />}
           {dangerMode && (
             <View className="mb-8 items-center px-2 py-4">
               <MaterialCommunityIcons

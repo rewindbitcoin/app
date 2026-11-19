@@ -1,14 +1,13 @@
 # Rewind2 Hardware Wallet Study
 
-Reviewed on 2026-11-18. This is a design proposal, not implemented HWW support.
-No physical device has been tested. Source inspection, mock adapters,
-cryptographic prototypes and isolated Core tests are identified separately below.
+Reviewed on 2026-11-19. This is the phase 1 design, not implemented HWW support.
+No physical device has been tested. Source inspection, mock adapters, Speculos
+and isolated Core tests are identified separately below.
 
 ## Requirements
 
-- Mainnet defaults to TRUC v3. Consider an explicit BitBox compatibility
-  profile limited to v2 signatures on that device. This is not a silent
-  downgrade or permission to skip production confirmation/recovery checks.
+- Start with one TRUC v3 and P2A profile. Do not downgrade or add a software
+  reserve for unverified firmware. Revisit compatibility separately if needed.
   The demo-only fast path stays separate.
 - Assume Bitcoin Core 31 or newer for package submission. Require the
   broadcaster to support the actual package flow, not just an Electrum
@@ -17,29 +16,26 @@ cryptographic prototypes and isolated Core tests are identified separately below
   financial history, pre-signed transactions and usable reserves. No additional
   mnemonic, policy export, app backup or saved registration receipt is required.
   Labels are not required.
-- Normal operation pays its own fees. External sponsorship is only an exceptional
-  fallback, for example after theft of the primary seed or auxiliary funds.
-- Use at most ONE small recoverable software auxiliary wallet per primary
-  seed/passphrase and network. It can sign the one-off publication for any
-  device. Only keep software fee reserves where hardware-paid CPFP is unavailable
-  or deliberately not used.
+- The primary HWW signs backup publication and normal fee children with the
+  user's own funds. Rewind derives no auxiliary spending keys. External
+  sponsorship is an exceptional recovery option, not a normal dependency.
 - Mixed-account input selection is not a HWW requirement. Use one active account
   and compatible policy per operation, with automatic compatible change.
 - A separate HWW for the deletable ephemeral key is optional. Its private keys
-  must never enter software in that mode.
+  must never enter the Rewind app in that mode.
 - Rewind2 is unpublished, so experimental Rewind2 paths and formats can change.
   Preserve Rewind1 Community Backup recovery and laddered transaction behavior.
 
 TRUC mitigates important pinning strategies through relay/replacement rules; it
 is not a promise of immunity to every attack or guaranteed confirmation time.
 
-## Three Different Roles
+## Roles
 
 | Role | Purpose | Lifetime |
 | --- | --- | --- |
-| Primary HWW | Holds ordinary spending keys and the delayed vault-spending key | Retained |
-| Auxiliary software wallet | Publishes recovery records and, in the software-fee profile, pays P2A child fees | Reproducible from the primary HWW |
+| Primary HWW | Signs funding, backup publication, fee children and delayed vault spends | Retained |
 | Ephemeral signer | Pre-signs trigger and rescue, then loses its private keys | Kept until setup and backup confirm and recovery is verified |
+| Rewind app | Builds transactions, encrypts and discovers recovery records and broadcasts signed packages | Reinstallable |
 
 "Secondary HWW" means the optional EPHEMERAL hardware signer. It is not another
 reserve wallet. With the current default, this ephemeral signer is generated in
@@ -47,37 +43,28 @@ software; hardware generation/signing is an optional stronger creation mode.
 
 Use one derived ephemeral key per vault for both parents. Two transactions still
 normally need two hardware signing requests. Never derive the deletable private
-key from the retained primary seed or auxiliary seed: it would remain recoverable.
+key from the retained primary seed: it would remain recoverable.
 Resetting a device also does not erase mnemonic or SD-card copies.
 
 ## Main Conclusion
 
-The common architecture is a primary HWW, independent ephemeral signing,
-one-off software publication and a default mainnet TRUC v3 transaction graph.
-Hardware can hold the ongoing reserves where it can sign P2A children.
+Use the same transaction builders, recovery format and UX for every device. Put
+transport, xpub export, policy registration and PSBT signing behind the signer
+interface. Gate support by model, firmware, platform and the operations needed
+for the selected role. Do not branch the vault protocol by vendor.
 
-This resolves the normal P2A-child and large-OP_RETURN signing roles without
-making the principal spending key hot. It does NOT make all three devices fully
-compatible with the strict mainnet profile today:
-
-| Capability | BitBox 9.27.1 | Ledger Bitcoin 2.4.2 | Jade 1.0.41 |
+| Capability | BitBox 9.27.1 | Ledger Bitcoin Testnet 2.6.0 (Speculos) | Jade 1.0.41 |
 | --- | --- | --- | --- |
-| Export material at the proposed hardened Rewind branch | Source/API permits, with unusual-path confirmation | Source/API permits with display/approval | Source/API permits after authentication |
-| Sign the required new v3 setup transaction | Explicitly rejected | No v3 exclusion found in reviewed signing path; physical test required | No v3 exclusion found in reviewed signing path; physical test required |
-| Sign own fee inputs alongside a P2A input | Rejected; use the software reserve if retaining P2A | Source supports foreign inputs; verify exact PSBT and warnings on device | Source supports foreign inputs; verify exact PSBT on device |
-| Be the optional ephemeral signer for v3 P2A parents | Rejected: v3 and P2A-output limitations | Promising source path; exact hardware test required | Promising source path, but P2A displays as `Unknown Address`; hardware/UI review required |
+| Export material at the proposed hardened Rewind branch | Source/API permits, with unusual-path confirmation | Uncached export matched a test vector after approval | Source/API permits after authentication |
+| Sign v3 transactions | Explicitly rejected | Signed publication, fee-child and delayed-spend fixtures | No v3 exclusion found in reviewed signing path |
+| Sign own fee inputs alongside a 0-sat P2A input | Rejected | Signed and mined the fixture | Source supports foreign inputs; exact PSBT untested |
+| Publish the backup in v3 | Rejected in v3 | Rejected 200 bytes in one output; signed 200/300 bytes split across outputs | Exact PSBT untested |
+| Be the optional ephemeral signer for v3 P2A parents | Rejected: v3 and P2A-output limitations | Exact parents still need testing | Promising source path, but P2A may display as `Unknown Address` |
 | Existing descriptors adapter | Present | Present | Not present |
 
-Ledger is a practical first mainnet integration candidate. Jade is also a
-candidate but needs its host/mobile integration. Neither is certified by this
-study. BitBox can export the recovery material, but cannot currently fill the
-complete primary mainnet role because it cannot sign the v3 setup.
-
-BitBox is blocked in the default v3 profile, not necessarily in its own
-compatibility profile. Compare v2 funding with v3 activation after confirmation
-against a fully v2 profile. Neither should be presented as identical to the
-default profile. Do not send the principal through the auxiliary wallet to work
-around firmware restrictions.
+Ledger is the first integration target. Thunder Den is the next reference
+signer for the same flow, with Jade after its adapter is available. BitBox is
+blocked for now; its firmware is not a dependency for starting.
 
 ## Reproducible Rewind Secret
 
@@ -97,7 +84,6 @@ fixed before publication.
 ```text
 material       = compressed_public_key || chain_code
 rewindSecret   = HKDF-SHA256(material, Rewind recovery domain and network)
-auxiliarySeed  = HKDF-SHA256(rewindSecret, auxiliary-wallet domain)
 backupKeys     = HKDF-SHA256(rewindSecret, backup domains and vault context)
 ```
 
@@ -121,8 +107,8 @@ pattern for devices such as Ledger and Jade. This is not a special private-key
 export that the Rewind proposal lacks.
 
 Do not reuse that exact Electrum secret with a public Rewind KDF label: any
-application holding the Electrum material could then derive the Rewind auxiliary
-wallet and encryption keys. A separate hardened branch isolates those applications.
+application holding the Electrum material could then derive the Rewind backup
+keys. A separate hardened branch isolates those applications.
 
 No equivalent general application-secret API was found across all three reviewed
 Bitcoin interfaces. Jade has BIP85 entropy export and identity ECDH. BitBox's
@@ -134,44 +120,26 @@ derivations would also complicate restoring the same seed with another brand.
 The same hardened-node proposal is supported by the reviewed Ledger and Jade
 export APIs, not just BitBox. Physical cross-vendor vectors remain a release gate.
 
-## ONE Auxiliary Wallet
+## Hardware-Signed Publication and Fees
 
-The auxiliary seed is NOT stored in OP_RETURN and needs no extra recovery words.
-It is regenerated from the primary HWW before any recovery record is read.
-An encrypted random seed on-chain would still need a reproducible decryption key
-and locator, while adding data and another dependency.
+Fund the publication budget and reserve through outputs of the setup
+transaction. Keep them on deterministically discoverable scripts controlled by
+the primary HWW. Select additional compatible confirmed coins from the same
+account and return change there. Separate reserve coins per vault avoid tying
+multiple activations to one pending child.
 
-The auxiliary wallet always handles one-off publication of the recovery record,
-including the large OP_RETURN, in this design. With hardware-paid CPFP, it does
-not need to retain a reserve or any persistent spending keys after publication.
+Prototype one ordered, versioned recovery record split into zero-value `OP_RETURN`
+outputs with up to 80 data bytes each, in one transaction. Authenticate the data
+and its ordering and verify reconstruction. Use a shared format, not a
+Ledger-specific encoding. Revisit chunking if larger outputs are supported
+before the format is frozen.
 
-Where hardware-paid CPFP is unavailable (currently BitBox among the three
-studied), the same auxiliary wallet can also handle:
+Give the signer the full previous transaction for the foreign P2A input and
+BIP32 derivation metadata for verified change. An anchor `witnessUtxo` and a bare
+change script worked for signing in Speculos but prevented useful fee review.
 
-- Trigger fee children and their replacements.
-- Extra rescue fee children when the parent's committed fee is insufficient.
-- Recoverable change and additional funding for those operations.
-
-One wallet does not mean one global UTXO. Allocate separate coins and deterministic
-addresses per vault/role so publication or one pending child does not tie every
-vault to the same unconfirmed change. Distinct addresses or accounts under one
-auxiliary root are not additional user wallets or seeds.
-
-Fund the publication budget and reserve through outputs of the normal setup
-transaction, as today. Keep the reserve within the primary HWW's compatible
-account in a hardware-paid profile, or within the auxiliary in a software-paid
-profile. Additional normal funding comes from the user's own funds. Keep any
-auxiliary balance small and explicit.
-
-Do not persist the source export or the full Rewind recovery secret. Derive only
-the scoped keys needed for the operation and minimize their lifetime. If the
-user chooses software-paid fees without repeated HWW connections, cache only
-the needed auxiliary signing material in OS-protected storage. Even that cache
-increases exposure and is not a recovery dependency. Publication signing is a
-setup-only use; it does not by itself justify a persistent fee-signing cache.
-Use separate KDF outputs for signing and backup encryption. No persistent
-software fee signer is needed in a compatible hardware-paid profile. Web storage
-needs its own policy.
+Do not persist the dedicated xpub or `secretoRewind`. Keep normal public account
+data separate so address generation and read-only screens work while disconnected.
 
 ## Production Transaction and Signing Flow
 
@@ -180,23 +148,24 @@ The default mainnet profile is:
 | Transaction | Mainnet version | Signer |
 | --- | --- | --- |
 | Setup/funding | 3 | Primary HWW |
-| Recovery-record publication | 3 | Auxiliary software wallet |
+| Recovery-record publication | 3 | Primary HWW |
 | Pre-signed trigger parent | 3 | Independent ephemeral signer |
 | Pre-signed rescue parent | 3 | Independent ephemeral signer |
-| Trigger/rescue fee child | 3 | Primary HWW where validated; auxiliary otherwise |
+| Trigger/rescue fee child | 3 | Primary HWW |
 | Delayed vault spend | 3 | Primary HWW |
 
-Use confirmation boundaries and confirmed auxiliary funding appropriate to TRUC.
+Use confirmation boundaries and confirmed reserve funding appropriate to TRUC.
 Do not promise a single three-generation trigger/rescue/fee-child package. The
 delayed principal spend still requires a policy-compatible primary signer.
 
-In the software-fee profile, the primary is used for setup and principal spending,
-not for backup publication or normal fee children. Hardware ephemeral mode adds
-its two parent-signing requests during creation. Save public policies/receipts to
-avoid repeated work, but recovery must work without those caches. Device warnings
-and policy/address verification are still necessary.
+Hardware ephemeral mode adds two parent-signing requests during creation. Save
+public policies/receipts to avoid repeated work, but recovery must work without
+those caches. Device warnings and policy/address verification are still necessary.
 
-### BitBox v2 Compatibility Candidate
+### Deferred BitBox v2 Research
+
+These are historical compatibility experiments, not part of the initial
+integration. Keep them as evidence if firmware support becomes unavailable.
 
 If only the transactions BitBox signs must be v2, prefer testing v2 setup and
 publication, then v3 trigger/rescue and fee children after setup and reserves
@@ -230,7 +199,7 @@ Core 31. Check the supported package path, including for a self-hosted setup.
 
 Recovery must work with the primary HWW and available blockchain history alone:
 
-1. Export the dedicated material and regenerate the auxiliary wallet and cipher keys.
+1. Export the dedicated material and regenerate the backup cipher keys.
 2. Derive the publication locators without knowing lost app counters or policy names.
 3. Scan spent as well as unspent address history, under documented index/gap rules.
 4. Read/decrypt the on-chain records and reconstruct the vaults and pre-signed parents.
@@ -244,7 +213,8 @@ recreate the xpub-based hardware policy after erasing the ephemeral signer.
 Do not store its private seed, even encrypted under the primary recovery secret.
 
 Current `src/app/lib/backup/onchainFormat.ts` and `onchain.ts` need a new Rewind2
-format/codec. More data can increase backup weight and fees without adding another
+format/codec. Encode activation mode explicitly rather than infer it from setup
+version. More data can increase backup weight and fees without adding another
 publication transaction. When publication spends an unconfirmed TRUC setup, its
 complete transaction must fit the 1,000-vB child limit. Check the worst-case new
 record, not just the current 188/200-byte payload. Registration receipts are
@@ -259,7 +229,11 @@ decrypt and reconstruct the expected policy and both pre-signed transactions
 without reading the in-memory draft. Only then show **Safe to reset the
 ephemeral HWW**. If publication is missing or recovery validation fails, keep
 the device and retry; a broadcast acknowledgement or local check is not enough.
-The funding-to-publication recovery window still needs explicit handling.
+
+Before any broadcast, have both signed transactions, verify that the backup
+reconstructs both parents and durably retain what is needed to retry the same
+package. Package submission can partially succeed. If the funding is visible
+without its backup, resume publication rather than creating another vault.
 
 The rule is the same for all vaults sharing a disposable device: every one
 must pass the gate before reset. Trigger/rescue execution is not itself required
@@ -273,19 +247,16 @@ The current rescue parent commits at least the configured 100 sat/vB, using
 output, not from a separately drainable reserve UTXO. The TRUC trigger has zero
 parent fee and needs its fee-paying child.
 
-Distinguish a leaked auxiliary signing key, a leaked recovery secret and a
-compromised creation session:
+Distinguish a leaked pre-signed parent, a leaked recovery secret and a compromised
+creation session:
 
-- The fee key alone can spend the small reserve. It does not derive the main
-  private key, decrypt backups or manufacture a signed trigger.
 - Access to a fully signed trigger changes the result: with public P2A, someone
   can fund its child independently of the reserve. That can start the timelock
-  without user approval. It is not by itself authorization to spend the
-  principal. A positive-fee v2 trigger may not even need a separate child.
-- The exported recovery secret gives access to the encrypted pre-signed parents
-  and to the software auxiliary wallet. A compromised host can retain it while
-  it is being exported even if the app never caches it. Not caching it reduces
-  exposure at rest, but is not a hardware authorization requirement. Likewise,
+  without user approval. It is not by itself authorization to spend the principal.
+- The exported recovery secret gives access to the encrypted pre-signed parents,
+  not the primary spending keys. A compromised host can copy it during export,
+  even if the app never caches it. Hardware fee approval protects the user's
+  fee coins, not against funding a leaked trigger with other coins. Likewise,
   `0 fee` is a relay condition, not authorization.
 - A compromised setup is a different threat. A software ephemeral signer can
   expose the actual ephemeral private key during creation. Hardware ephemeral
@@ -308,11 +279,8 @@ unique on-chain hint; the current reserve-input lookup alone will miss them.
 
 ### Hardware Fee Approval and Real Trigger Authorization
 
-Ledger and Jade are candidates to sign their own confirmed fee inputs in a
-PSBT with a foreign P2A input. This would allow normal CPFP and fee supplements
-from the same compatible primary account, without keeping a hot reserve key.
-Validate the exact PSBTs and warnings on physical devices. This protects the
-user's fee coins, not against someone else funding a leaked signed P2A trigger.
+Ledger signed this shape in Speculos. Jade is still a candidate. Validate the
+exact PSBTs and warnings on physical devices before enabling either.
 
 BitBox cannot sign the same PSBT. Making the reserve software+hardware 2-of-2
 does not help: the P2A input is still foreign to BitBox. Treat Trezor as unverified
@@ -334,14 +302,9 @@ from starting an unapproved trigger without the primary. BitBox cannot sign that
 trigger with current P2A outputs. This is a separate design change and not the
 chosen way to protect fee coins.
 
-Keep these modes distinct: use software for the one-off publication regardless;
-choose hardware fee inputs when supported if protecting reserves is the aim;
-require a fresh trigger signature only if preventing unauthorized activation
-is worth changing the emergency model.
-
 ## Transaction Count and UX
 
-With sufficient pre-funded auxiliary coins and compatible primary inputs:
+With sufficient confirmed reserves and compatible primary inputs:
 
 | Action | Published transactions |
 | --- | --- |
@@ -351,13 +314,67 @@ With sufficient pre-funded auxiliary coins and compatible primary inputs:
 | Extra rescue acceleration | Parent plus fee child: 2 |
 | Compatible delayed spend | 1 |
 
-There is no transaction just to create the auxiliary wallet or publish its seed.
-New backup metadata may increase bytes/fees. If the reserve is in software and
-BitBox holds the only available additional coins, send a top-up from the primary
-to the **auxiliary**, never to the deletable ephemeral signer. For an unconfirmed
-TRUC parent, use confirmed supplemental coins. Ledger/Jade may instead contribute
-compatible confirmed primary inputs directly to the child, subject to testing.
-Unchanged counts cannot be promised for every possible fee shortfall.
+No normal operation transfers funds into software custody. Larger backup records
+increase size and fees, not the expected number of transactions. Add compatible
+confirmed coins from the primary account to the same child when needed. If
+there are no compatible coins, show what is missing rather than switching signers.
+
+### Phase 1 UX sketches
+
+```text
+Add or recover hardware wallet
+  Choose device and connect -> Verify device and account -> Discover from chain
+  Result: balances and history viewable while disconnected
+
+Create vault
+  Review amount, delay, rescue address and fees
+  Primary: approve funding (not broadcast yet)
+  Ephemeral: pre-sign trigger, then rescue
+  Primary: approve backup publication -> Verify both before broadcasting
+  Status: Keep the ephemeral signer until backup confirmation and verification
+  Result: Backup confirmed and verified -> Safe to reset the ephemeral signer
+
+Activate / bump / rescue
+  Review the effective fee -> Primary: approve the fee child when needed
+  Rescue at its committed fee: no device request if the signed rescue is available
+```
+
+Use a shared approval step that shows the expected role, operation and next
+action. A wrong device or rejected signature cannot advance it. Before
+broadcast, cancellation means nothing was sent. After a broadcast attempt,
+report observed chain or mempool status and retry only the same transactions.
+Explain why backup approval may show several zero-value data outputs and why
+the P2A anchor is external before asking the user to approve. Signing does not
+start the delay; show the remaining delay after trigger confirmation.
+
+Use the same approval step for a development-only Speculos transport from
+Android. The emulator transport should exercise the real PSBT signing adapter
+without appearing as a signer option in production builds. USB and Bluetooth
+are separate physical-device checks.
+
+For the initial address check, publish Speculos's HTTP port on host
+`127.0.0.1:5000` and start Metro with
+`EXPO_PUBLIC_REWIND_SPECULOS=1 npm run start -- --localhost`. In the Android
+development build, open **Wallets > Verify address in Speculos**. Approve or
+cancel in the Speculos web UI. This check does not create a wallet or sign a
+transaction.
+
+The **Sign test CPFP** button sends a real v3 PSBT to the same adapter. To run
+it, build `dist/` with `npm run build:src`, then start a fresh isolated node and
+the fixture service:
+
+```sh
+docker run --rm -d --name rewind-ledger-speculos-core --network none \
+  --tmpfs /tmp/rewind-ledger-core:mode=1777 --entrypoint bitcoind \
+  bitcoin/bitcoin:31.0 -regtest -datadir=/tmp/rewind-ledger-core -server=1 \
+  -txindex=1 -rpcuser=review -rpcpassword=review -fallbackfee=0.00002
+node test/manual/speculos-cpfp.cjs
+```
+
+The service listens only on host `127.0.0.1:5001`. It constructs a test package,
+then checks and mines the signed result on the isolated node. On Core 31 the
+`testmempoolaccept` path rejected this zero-fee parent, so the test uses
+`submitpackage`. The phone never broadcasts the fixture or updates a wallet.
 
 HWW mode can simplify Advanced to one active account, compatible inputs and
 automatic same-policy change. Mixed-account transactions are out of scope, not
@@ -383,10 +400,10 @@ the current 188/200-byte payloads. The failure reaches `SW_NOT_SUPPORTED`, not
 merely display truncation. This remains in release 2.4.2 and inspected `develop`
 commit `f010982d3050e02813cd7129bebd68cf2d1f2099`.
 
-Issue #245 and PR #259 concerned multiple pushes; the merged change retains the
-size limit and tests rejection of an 81-byte payload. No open large-output issue
-was found under the searched terms. The auxiliary signs publication instead, so
-normal operation does not wait for Ledger to change that limit.
+Issue #245 and PR #259 concerned multiple pushes within one output and retained
+the size limit. [Issue #585](https://github.com/LedgerHQ/app-bitcoin/issues/585)
+requests larger outputs. Speculos signed a publication split across multiple
+outputs under the existing limit, though the Nano X review shows pages of hex.
 
 ### Jade
 
@@ -404,6 +421,19 @@ revision `54ce69d38ae3`, Ledger Bitcoin 2.4.2 and Jade 1.0.41.
 
 Focused machine-local artifacts, not repository tests or physical-device claims:
 
+- `/tmp/opencode/rewind-ledger-speculos/probe.cjs`: official Nano X Bitcoin Testnet
+  2.6.0 CI binary at `f010982d3050e02813cd7129bebd68cf2d1f2099`, using
+  `descriptors` 3.2.1 and the Ledger JS client over Speculos. Core 31 confirmed
+  the v3 CPFP fixture and v3 publications with 200 and 300 test bytes split
+  across three and four outputs (314 and 426 vB). A single 200-byte output was
+  rejected. The witness-only CPFP showed no verified fee; including the
+  anchor's previous transaction and change derivation showed the exact fee.
+  The uncached `m/1073'/1'/2'` export required approval and matched the public
+  test vector. With two ranged keys at matching origins, Ledger registered the
+  actual Rewind `andor` Miniscript and signed its delayed v3 spend. Core rejected
+  it before the relative locktime and confirmed it after. These fixtures do not
+  yet exercise the final backup codec or the Android transport. Speculos cannot
+  establish physical installation-time path permissions.
 - `/tmp/opencode/rewind-hww-compat-probes.cjs`: 12 mock-adapter checks.
 - `/tmp/opencode/hww-ledger-opreturn-probe.py`: 10 executions of the actual output
   formatter extracted from release/develop; accepts 80 bytes, rejects 81/188/200.
@@ -430,9 +460,8 @@ Before enabling mainnet support:
    handling. Do not treat the prior prototypes as a complete security audit.
 6. Preserve Rewind1 recovery tests and laddered behavior without replacing its
    historical signature-derived cipher key scheme.
-7. For any BitBox exception, verify the exact production v2 signatures on the
-   device and validate the chosen relay and emergency behavior separately.
-   For a hardware-paid profile, verify direct fee supplements and on-device review.
+7. Verify direct fee supplements and on-device review. Only reconsider the
+   historical BitBox exceptions if the strict profile cannot be supported.
 
 ## Primary Sources
 
