@@ -57,6 +57,17 @@ describe('vaultDescriptors unit tests', () => {
     expect(defaultAccount).toBe(expected.defaultAccount);
   });
 
+  test('getDefaultAccount can read a hardware account without a device', async () => {
+    const hardwareSigner: Signer = {
+      masterFingerprint,
+      type: 'LEDGER',
+      account: expected.defaultAccount
+    };
+    await expect(
+      getDefaultAccount({ 0: hardwareSigner }, network)
+    ).resolves.toBe(expected.defaultAccount);
+  });
+
   test('getMainAccount', () => {
     const accounts: Accounts = {
       [expected.defaultAccount]: { discard: false }

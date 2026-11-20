@@ -511,6 +511,7 @@ export const createTriggerDescriptor = ({
 export const getDefaultAccount = async (signers: Signers, network: Network) => {
   const signer = signers[0];
   if (!signer) throw new Error('signer unavailable');
+  if (signer.type !== SOFTWARE) return signer.account;
   const receiveDescriptorRanged = await createDefaultReceiveDescriptor({
     signer,
     network

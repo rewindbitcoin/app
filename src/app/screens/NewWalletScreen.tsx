@@ -81,6 +81,7 @@ import WalletAdvancedSettings, {
 import { useSecureStorageInfo } from '../../common/contexts/SecureStorageInfoContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { generateMnemonic } from 'bip39';
+import { isDevice } from 'expo-device';
 import { NetworkId, networkMapping } from '../lib/network';
 import {
   useNavigation,
@@ -94,7 +95,38 @@ import type { RootStackParamList, NavigationPropsByScreenId } from '../screens';
 import { shallowEqualArrays } from 'shallow-equal';
 import { useWallet } from '../hooks/useWallet';
 
+// Keep the emulator transport out of production bundles.
+const SpeculosWalletSetup =
+  __DEV__ && (Platform.OS === 'android' || (Platform.OS === 'ios' && !isDevice))
+    ? (require('../components/SpeculosWalletSetup')
+        .default as typeof import('../components/SpeculosWalletSetup').default)
+    : null;
+
 export default function NewWalletScreen() {
+  const { t } = useTranslation();
+  const [kind, setKind] = useState<'software' | 'speculos'>();
+  if (!SpeculosWalletSetup || kind === 'software')
+    return <SoftwareWalletSetup />;
+  if (kind === 'speculos') return <SpeculosWalletSetup />;
+  return (
+    <View className="flex-1 justify-center self-center w-full max-w-screen-sm px-6 gap-4">
+      <Text className="text-xl font-semibold">
+        {t('hardwareWallet.chooseType')}
+      </Text>
+      <Button mode="secondary" onPress={() => setKind('software')}>
+        {t('hardwareWallet.software')}
+      </Button>
+      <Button
+        testID="choose-hardware-wallet"
+        onPress={() => setKind('speculos')}
+      >
+        {t('hardwareWallet.ledger')}
+      </Button>
+    </View>
+  );
+}
+
+function SoftwareWalletSetup() {
   const { onWallet, logOut } = useWallet();
 
   const route = useRoute<RouteProp<RootStackParamList, 'NEW_WALLET'>>();

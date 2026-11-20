@@ -100,7 +100,6 @@ const WalletHomeScreen = () => {
   const walletId = route.params.walletId;
   const { t } = useTranslation();
 
-  const tabs = [t('wallet.vaultTab'), t('wallet.historyTab')];
   const [activeTabIndex, setActiveTabIndex] = useState<number>(0);
 
   const [userTriggeredRefresh, setUserTriggeredRefresh] =
@@ -116,6 +115,7 @@ const WalletHomeScreen = () => {
     discoveryReady,
     utxosData,
     historyData,
+    signers,
     updateVaultStatus,
     syncBlockchain,
     syncingBlockchain,
@@ -137,6 +137,11 @@ const WalletHomeScreen = () => {
     pushToken,
     setPushToken
   } = useWallet();
+  const signer = signers?.[0];
+  const isHardwareWallet = signer !== undefined && signer.type !== 'SOFTWARE';
+  const tabs = isHardwareWallet
+    ? [t('wallet.historyTab')]
+    : [t('wallet.vaultTab'), t('wallet.historyTab')];
   const [temporaryRescueVaults, setTemporaryRescueVaults] = useState<
     Set<string>
   >(() => new Set());
@@ -557,7 +562,7 @@ const WalletHomeScreen = () => {
         //isMounted prevents a rerendering error in iOS where some times
         //the absolute-positioned buttons were not showing in the correct
         //position. For some reason isMounted takes quite a bit to be true...
-        isMounted && (
+        isMounted && signer?.type === 'SOFTWARE' && (
           <WalletButtons
             handleReceive={
               discoveryReady && accounts && Object.keys(accounts).length
@@ -633,6 +638,11 @@ const WalletHomeScreen = () => {
             btcFiat={btcFiat}
             faucetPending={faucetPending}
           />
+          {isHardwareWallet && (
+            <Text className="px-4 py-3 text-sm text-slate-600 max-w-screen-sm self-center w-full">
+              {t('hardwareWallet.readOnly')}
+            </Text>
+          )}
         </View>
 
         <View className="bg-white border-b border-b-slate-300 w-full">
@@ -645,45 +655,46 @@ const WalletHomeScreen = () => {
           </View>
         </View>
 
-        <View
-          className={`p-4 max-w-screen-sm w-full self-center ${activeTabIndex === 0 ? '' : 'hidden'}`}
-          //The added margin to let it scroll over the Receive - Send - Freeze buttons. Note there is a mb-8 in <WalletButtons>
-        >
-          {/* marginBottom is applied to the content inside to ensure scroll area covers buttons */}
+        {!isHardwareWallet && (
           <View
-            style={{
-              marginBottom: walletButtonsHeight + insets.bottom + 8 * 4
-            }}
+            className={`p-4 max-w-screen-sm w-full self-center ${activeTabIndex === 0 ? '' : 'hidden'}`}
+            //The added margin is to let it scroll over the Receive - Send - Freeze buttons.
           >
-            {vaults && vaultsStatuses ? (
-              <Vaults
-                onTemporaryRescueWalletChange={onTemporaryRescueWalletChange}
-                syncWatchtowerRegistration={syncWatchtowerRegistration}
-                watchtowerAPI={watchtowerAPI}
-                setVaultNotificationAcknowledged={
-                  setVaultNotificationAcknowledged
-                }
-                syncingBlockchain={syncingBlockchain}
-                blockExplorerURL={blockExplorerURL}
-                updateVaultStatus={updateVaultStatus}
-                pushTx={pushTx}
-                vaults={vaults}
-                vaultsStatuses={vaultsStatuses}
-                btcFiat={btcFiat}
-                tipStatus={tipStatus}
-                pushToken={pushToken}
-                setPushToken={setPushToken}
-              />
-            ) : (
-              //FIXME: Here center a bit more and use the natove one or requestAnimatedFrame x 2
-              <View className="flex-col items-center self-center my-4 max-w-80">
-                <ActivityIndicator size="large" />
-              </View>
-            )}
+            <View
+              style={{
+                marginBottom: walletButtonsHeight + insets.bottom + 8 * 4
+              }}
+            >
+              {vaults && vaultsStatuses ? (
+                <Vaults
+                  onTemporaryRescueWalletChange={onTemporaryRescueWalletChange}
+                  syncWatchtowerRegistration={syncWatchtowerRegistration}
+                  watchtowerAPI={watchtowerAPI}
+                  setVaultNotificationAcknowledged={
+                    setVaultNotificationAcknowledged
+                  }
+                  syncingBlockchain={syncingBlockchain}
+                  blockExplorerURL={blockExplorerURL}
+                  updateVaultStatus={updateVaultStatus}
+                  pushTx={pushTx}
+                  vaults={vaults}
+                  vaultsStatuses={vaultsStatuses}
+                  btcFiat={btcFiat}
+                  tipStatus={tipStatus}
+                  pushToken={pushToken}
+                  setPushToken={setPushToken}
+                />
+              ) : (
+                //FIXME: Here center a bit more and use the natove one or requestAnimatedFrame x 2
+                <View className="flex-col items-center self-center my-4 max-w-80">
+                  <ActivityIndicator size="large" />
+                </View>
+              )}
+            </View>
           </View>
-        </View>
+        )}
         <View
-          className={`p-4 max-w-screen-sm w-full self-center ${activeTabIndex === 1 ? '' : 'hidden'}`}
+          className={`p-4 max-w-screen-sm w-full self-center ${isHardwareWallet || activeTabIndex === 1 ? '' : 'hidden'}`}
           //The added margin to let it scroll over the Receive - Send - Freeze buttons. Note there is a mb-8 in <WalletButtons>
         >
           {/* marginBottom is applied to the content inside to ensure scroll area covers buttons */}

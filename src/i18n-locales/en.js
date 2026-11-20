@@ -78,6 +78,18 @@ export default {
     orphanedWatchtowerWalletUUID_other:
       "Access attempts to {{count}} of your Vaults were detected and the app was notified, but the wallets they belong to no longer exist on this device. You probably deleted those wallets or reinstalled the app. We can't help further, but we wanted to let you know."
   },
+  hardwareWallet: {
+    chooseType: 'Add or recover a wallet',
+    software: 'Software wallet',
+    ledger: 'Ledger (Speculos)',
+    setupDescription:
+      'Add or recover the first Native SegWit account from your Ledger test device. Only public account data is saved.',
+    connect: 'Connect Ledger',
+    accountReady: 'Account ready',
+    openWallet: 'Open read-only wallet',
+    readOnly:
+      'Read-only test wallet. Balance and history work without the device. Sending and vault recovery are not available yet.'
+  },
   wallet: {
     vaultTab: 'Vaults',
     historyTab: 'History',

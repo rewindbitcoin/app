@@ -74,6 +74,18 @@ export default {
     orphanedWatchtowerWalletUUID_other:
       'Se han detectado intentos de acceso a varias de tus Bóvedas y la app fue notificada, pero las billeteras a las que pertenecen ya no existen en este dispositivo. Probablemente eliminaste esas billeteras o reinstalaste la app. No podemos ayudar más, pero queríamos informarte.'
   },
+  hardwareWallet: {
+    chooseType: 'Añadir o recuperar una billetera',
+    software: 'Billetera software',
+    ledger: 'Ledger (Speculos)',
+    setupDescription:
+      'Añade o recupera la primera cuenta SegWit nativa de tu Ledger de pruebas. Solo se guardan los datos públicos de la cuenta.',
+    connect: 'Conectar Ledger',
+    accountReady: 'Cuenta lista',
+    openWallet: 'Abrir billetera de solo lectura',
+    readOnly:
+      'Billetera de pruebas de solo lectura. Puedes ver el saldo y el historial sin el dispositivo. Aún no se puede enviar ni recuperar bóvedas.'
+  },
   wallet: {
     vaultTab: 'Bóvedas',
     historyTab: 'Historial',

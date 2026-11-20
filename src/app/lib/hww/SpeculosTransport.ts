@@ -2,10 +2,14 @@
 // Licensed under the GNU GPL v3 or later. See the LICENSE file for details.
 
 import Transport from '@ledgerhq/hw-transport';
+import { isDevice } from 'expo-device';
 import { Platform } from 'react-native';
 
-// 10.0.2.2 is the Android emulator's alias for the host's loopback interface.
-const SPECULOS_APDU_URL = 'http://10.0.2.2:5000/apdu';
+// The Android emulator reaches the host through 10.0.2.2. A physical Android
+// device uses adb reverse; the iOS Simulator uses the Mac's localhost.
+const host = Platform.OS === 'android' && !isDevice ? '10.0.2.2' : 'localhost';
+const SPECULOS_PORT = 25073;
+const SPECULOS_APDU_URL = `http://${host}:${SPECULOS_PORT}/apdu`;
 const REVIEW_TIMEOUT_MS = 120_000;
 
 export default class SpeculosTransport extends Transport {
@@ -13,15 +17,6 @@ export default class SpeculosTransport extends Transport {
   private controller: AbortController | undefined;
 
   static override async create() {
-    if (
-      !__DEV__ ||
-      Platform.OS !== 'android' ||
-      process.env.EXPO_PUBLIC_REWIND_SPECULOS !== '1'
-    )
-      throw new Error(
-        'Speculos is only available in opted-in Android development builds'
-      );
-
     return new SpeculosTransport();
   }
 

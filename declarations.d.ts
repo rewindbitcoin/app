@@ -4,10 +4,3 @@ declare module '*.svg' {
   const content: React.FC<SvgProps>;
   export default content;
 }
-
-declare namespace NodeJS {
-  interface ProcessEnv {
-    // Expo only inlines EXPO_PUBLIC_ values accessed with dot notation.
-    EXPO_PUBLIC_REWIND_SPECULOS?: string;
-  }
-}

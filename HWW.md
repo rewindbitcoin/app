@@ -323,8 +323,11 @@ there are no compatible coins, show what is missing rather than switching signer
 
 ```text
 Add or recover hardware wallet
-  Choose device and connect -> Verify device and account -> Discover from chain
+  Choose device and connect -> Read public account -> Discover from chain
   Result: balances and history viewable while disconnected
+
+Receive (later)
+  Offer verification of the actual receive address on the device before sharing it
 
 Create vault
   Review amount, delay, rescue address and fees
@@ -347,19 +350,55 @@ Explain why backup approval may show several zero-value data outputs and why
 the P2A anchor is external before asking the user to approve. Signing does not
 start the delay; show the remaining delay after trigger confirmation.
 
-Use the same approval step for a development-only Speculos transport from
-Android. The emulator transport should exercise the real PSBT signing adapter
-without appearing as a signer option in production builds. USB and Bluetooth
-are separate physical-device checks.
+Rewind should list supported devices when the user chooses to connect, not at
+startup. For Ledger, the native transport lists Android USB devices or scans
+for supported BLE devices with the user's permission. Rewind presents that
+list and passes the selected device and transport to `descriptors/ledger` to
+open the Bitcoin session. Start with Android USB and add BLE once tested. The
+wallet and chain discovery do not need to know which transport is in use.
 
 Commit `f2c38a6` preserves the Android address verification and CPFP experiment,
 including its buttons and isolated Core fixture. It verified approval and
 cancellation, and Core 31 accepted and mined the signed v3 package through
 `submitpackage` (the `testmempoolaccept` path rejected its zero-fee parent).
-Keep the development-only Speculos transport for the real wallet flow, not the
-one-off test UI. To enable the transport, publish Speculos on host
-`127.0.0.1:5000` and start Metro with
-`EXPO_PUBLIC_REWIND_SPECULOS=1 npm run start -- --localhost`.
+Keep the Speculos transport for tests. **Wallets > Add New > Ledger (Speculos)**
+is available only in development builds on Android and the iOS Simulator.
+Publish the Speculos HTTP API at `127.0.0.1:25073` on the host. With Docker,
+use `-p 127.0.0.1:25073:5000` to keep the internal default port. With a local
+Speculos install, use `--api-port 25073`. This avoids the usual conflict with
+AirPlay on port 5000 and does not expose the emulator to the LAN.
+
+- Android emulator: Rewind connects to `10.0.2.2:25073`.
+- Physical Android: connect the phone over USB and run
+  `adb reverse tcp:25073 tcp:25073`. Rewind uses `localhost:25073` on the phone.
+- iOS Simulator: Rewind connects to the Mac's `localhost:25073`.
+
+Rewind only connects after **Connect Ledger**. It does not scan for HTTP
+devices. The connection has been tested on the Android emulator. Physical
+Android and the iOS Simulator still need a run.
+
+The flow reads the first Native SegWit account without requesting address
+approval and saves its public descriptor without keeping the device session.
+Receiving, sending and vault recovery are not enabled. Balance and history
+use the normal regtest settings. For an isolated regtest backend on a fresh
+emulator profile, set the existing regtest defaults before starting Metro:
+
+```sh
+REGTEST_HOST_NAME=10.0.2.2 \
+LOCAL_REGTEST_ELECTRUM_SERVER_PORT=55101 \
+LOCAL_REGTEST_ESPLORA_API_PORT=55102 \
+npm run start -- --localhost --clear
+```
+
+Use `REGTEST_HOST_NAME=localhost` on the iOS Simulator or on physical Android
+with your fixture ports forwarded via `adb reverse`. Saved settings take
+precedence over these defaults; use a separate test profile rather than
+clearing wallet data.
+
+The Android test loaded the account without an address prompt. With Speculos
+then paused, the app opened the wallet and found a confirmed 0.01234 BTC receipt
+on the isolated regtest chain. The Android production export excluded the
+Speculos onboarding screen and emulator endpoint.
 
 HWW mode can simplify Advanced to one active account, compatible inputs and
 automatic same-policy change. Mixed-account transactions are out of scope, not

@@ -553,6 +553,9 @@ const WalletProviderRaw = ({
       signersCipherKey, // cipher key
       t('app.secureStorageAuthenticationPrompt')
     );
+  const hardwareAccountOnly =
+    signers?.[0] !== undefined && signers[0].type !== 'SOFTWARE';
+
   // When to init `DISCOVERY_${walletId}`, `VAULTS_${walletId}`,
   //`VAULTS_STATUSES_${walletId}` and `ACCOUNTS_${walletId}`
   const canInitCipheredDataStorage =
@@ -699,11 +702,11 @@ const WalletProviderRaw = ({
     explorerMainnetReachable
   } = useNetStatus();
   const isCoreNetReady =
-    apiReachable &&
+    (hardwareAccountOnly || apiReachable) &&
     explorerReachable &&
     (activeWallet?.networkId !== 'TAPE' || explorerMainnetReachable);
   const needsP2PBackupScan =
-    activeWallet?.lastP2PBackupVaultIndex === undefined;
+    !hardwareAccountOnly && activeWallet?.lastP2PBackupVaultIndex === undefined;
 
   useEffect(() => {
     //Wait until both explorers have been created
@@ -719,11 +722,13 @@ const WalletProviderRaw = ({
       netStatusInit({
         networkId: activeWallet?.networkId,
         explorer: discovery.getExplorer(),
-        generate204API,
+        generate204API: hardwareAccountOnly ? undefined : generate204API,
         generate204CbVaultsReaderAPI: needsP2PBackupScan
           ? generate204CbVaultsReaderAPI
           : undefined,
-        generate204WatchtowerAPI,
+        generate204WatchtowerAPI: hardwareAccountOnly
+          ? undefined
+          : generate204WatchtowerAPI,
         //For Tape, we need to make sure blockstream esplora is working:
         explorerMainnet:
           activeWallet?.networkId === 'TAPE' ? explorerMainnet : undefined,
@@ -747,6 +752,7 @@ const WalletProviderRaw = ({
     generate204API,
     generate204CbVaultsReaderAPI,
     needsP2PBackupScan,
+    hardwareAccountOnly,
     generate204APIExternal,
     generate204WatchtowerAPI,
     explorerMainnet,
@@ -2782,7 +2788,7 @@ const WalletProviderRaw = ({
           // Toast / permanentErrorMessage by the async function itself.
         });
         //Toasts a warning error on failure but does not stop the sync
-        if (!isFeeEstimatesSynchdRef.current)
+        if (signer.type === 'SOFTWARE' && !isFeeEstimatesSynchdRef.current)
           await updateFeeEstimates({ whenToastErrors });
         if (activeWallet.walletId !== walletIdRef.current) {
           //do this after each await
@@ -2804,10 +2810,8 @@ const WalletProviderRaw = ({
         //First get updatedVaults & updatedVaultsStatuses:
 
         //Toast a warning error on failure, but does not stop the sync
-        const shouldFetchP2PVaults =
-          activeWallet.lastP2PBackupVaultIndex === undefined;
         const { result: p2pVaults } =
-          shouldFetchP2PVaults && cBVaultsReaderAPI
+          needsP2PBackupScan && cBVaultsReaderAPI
             ? await netRequestRef.current({
                 id: 'p2pVaults',
                 errorMessage: (message: string) =>
@@ -2846,7 +2850,9 @@ const WalletProviderRaw = ({
 
         const p2pBackupFloor =
           lastP2PBackupVaultIndex ?? activeWallet.lastP2PBackupVaultIndex;
-        const highestKnownVaultIndex = Object.values(updatedVaultsAfterP2P).reduce(
+        const highestKnownVaultIndex = Object.values(
+          updatedVaultsAfterP2P
+        ).reduce(
           (highestIndex, vault) =>
             Math.max(highestIndex, parseVaultIndex(vault.vaultPath)),
           -1
@@ -2855,20 +2861,25 @@ const WalletProviderRaw = ({
           p2pBackupFloor !== undefined ? p2pBackupFloor + 1 : 0,
           highestKnownVaultIndex + 1
         );
-        const { result: onChainVaults } = await netRequestRef.current({
-          id: 'onChainVaults',
-          errorMessage: (message: string) =>
-            t('app.syncOnChainVaultsError', { message }),
-          whenToastErrors,
-          requirements: { explorerReachable: true },
-          func: () =>
-            fetchOnChainVaults({
-              discovery,
-              signer,
-              networkId: activeWallet.networkId,
-              firstIndexToCheck: firstOnChainBackupIndexToCheck
-            })
-        });
+        // Hardware onboarding discovers the public account only. It does not
+        // have the recovery key or format used by software wallets.
+        const { result: onChainVaults } =
+          signer.type === 'SOFTWARE'
+            ? await netRequestRef.current({
+                id: 'onChainVaults',
+                errorMessage: (message: string) =>
+                  t('app.syncOnChainVaultsError', { message }),
+                whenToastErrors,
+                requirements: { explorerReachable: true },
+                func: () =>
+                  fetchOnChainVaults({
+                    discovery,
+                    signer,
+                    networkId: activeWallet.networkId,
+                    firstIndexToCheck: firstOnChainBackupIndexToCheck
+                  })
+              })
+            : { result: undefined };
         if (activeWallet.walletId !== walletIdRef.current) {
           //do this after each await
           setSyncingBlockchain(activeWallet.walletId, false);
@@ -2922,7 +2933,6 @@ const WalletProviderRaw = ({
         if (!Object.keys(updatedAccounts).length) {
           updatedAccounts = { ...accounts };
           if (signer.type !== 'SOFTWARE') {
-            console.warn('Non-Software Wallets use default accounts for now');
             const defaultAccount = await getDefaultAccount(signers, network);
             if (activeWallet.walletId !== walletIdRef.current) {
               //do this after each await

@@ -36,20 +36,18 @@ To generate the random well-known key for thunder den, we used:
 export const SOFTWARE = 'SOFTWARE' as const;
 export const LEDGER = 'LEDGER' as const;
 
-// TODO(HWW): Make Signer useful even when the hardware wallet is disconnected.
-// Some descriptors, such as the trigger reserve descriptor, are just derived
-// from the signer using well-known Rewind paths like
-// m/84'/coin_type'/1073'/0/vault_index. They should not be stored as source of
-// truth on Vault. For hardware wallets, store enough non-secret public data here
-// (for example the relevant xpubs/descriptors) so read-only screens and wallet
-// export can still derive those descriptors without asking for the device.
 export type Signer = {
-  masterFingerprint: string; // Needs to be set because for HWW we dont have the mnemonic
+  masterFingerprint: string;
   signerName?: string;
-  type: typeof SOFTWARE | typeof LEDGER;
-  // For SOFTWARE
-  mnemonic?: string;
-};
+} & (
+  | { type: typeof SOFTWARE; mnemonic?: string }
+  | {
+      type: typeof LEDGER;
+      // Public receiving descriptor; no live connection or recovery secret.
+      account: Account;
+      mnemonic?: never;
+    }
+);
 
 /**
  * These will keep the list of the non-vault descriptors used in a wallet.
@@ -64,17 +62,8 @@ export type Signer = {
  * below. After inially set, Object.keys(accounts).length will be true and they
  * will never again be set.
  *
- * How are initial accounts set?
- * - When the wallet signer corresponds a a Hardware Wallet, then
- * accounts are automatically set to Segwit, account #0 (see createDefaultReceiveDescriptor)
- *
- *  - When the wallet signer is a Software Wallet then discovery.fetchStandardAccounts
- *  is called and all the usedAccounts are automatically added into Accounts.
- *
- *  In Hardware Wallets, it is not possible to call discovery.fetch since it has
- *  not been implemented yet to accept HWW signers. When this is implemented then
- *  a common strategy can be used. In the meanwhile the best we can do is to
- *  default to Segwit, account#0 for HWW signers.
+ * Hardware wallets start from the public account read from the device.
+ * For software wallets, discovery.fetchStandardAccounts finds existing accounts.
  */
 
 export type Accounts = {
