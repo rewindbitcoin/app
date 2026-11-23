@@ -49,6 +49,8 @@ export type Signer = {
     }
 );
 
+export type HardwareSigner = Extract<Signer, { account: Account }>;
+
 /**
  * These will keep the list of the non-vault descriptors used in a wallet.
  * F.ex.: Legacy, Nested, Native or all of them.

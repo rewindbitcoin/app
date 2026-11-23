@@ -6,12 +6,14 @@ import type { Account } from '@bitcoinerlab/discovery';
 // @ts-expect-error The legacy tsc resolver does not read package exports. Metro does.
 import * as ledger from '@bitcoinerlab/descriptors/ledger';
 import { LEDGER, type Signer } from '../wallets';
+import { ensureDescriptorsFactoryInstance } from '../descriptorsFactory';
+import { createTriggerDescriptor } from '../vaultDescriptors';
 import SpeculosTransport from './SpeculosTransport';
 
-export async function readSpeculosAccount(): Promise<
-  Extract<Signer, { type: typeof LEDGER }>
-> {
-  const session = await ledger.connect({
+type LedgerSigner = Extract<Signer, { type: typeof LEDGER }>;
+
+const connectSpeculos = () =>
+  ledger.connect({
     driver: {
       transport: { default: SpeculosTransport },
       bitcoinApi: import('@ledgerhq/ledger-bitcoin'),
@@ -20,18 +22,77 @@ export async function readSpeculosAccount(): Promise<
     network: networks.regtest,
     store: {}
   });
+
+const readAccount = async (
+  session: Awaited<ReturnType<typeof connectSpeculos>>
+): Promise<LedgerSigner> => ({
+  type: LEDGER,
+  masterFingerprint: session.store.masterFingerprint,
+  account: (await ledger.scriptExpressions.wpkh({
+    session,
+    account: 0,
+    change: 0,
+    index: '*'
+  })) as Account
+});
+
+export async function readSpeculosAccount(): Promise<LedgerSigner> {
+  const session = await connectSpeculos();
   try {
-    const account = (await ledger.scriptExpressions.wpkh({
-      session,
-      account: 0,
-      change: 0,
-      index: '*'
-    })) as Account;
-    return {
-      type: LEDGER,
-      masterFingerprint: session.store.masterFingerprint,
-      account
-    };
+    return await readAccount(session);
+  } finally {
+    await session.close();
+  }
+}
+
+// Exercises the real policy registration without holding or signing any funds.
+// The trial key and registration receipt are not persisted.
+export async function registerSpeculosPreviewPolicy({
+  signer,
+  lockBlocks,
+  onStep
+}: {
+  signer: LedgerSigner;
+  lockBlocks: number;
+  onStep: (step: 'readPolicyKey' | 'register') => void;
+}) {
+  const session = await connectSpeculos();
+  try {
+    const connected = await readAccount(session);
+    if (connected.account !== signer.account)
+      throw new Error('The connected Ledger does not match this account');
+
+    // The ranged origins match the policy already verified in Speculos.
+    const originPath = "/48'/1'/0'/2'";
+    onStep('readPolicyKey');
+    const primaryXpub: string = await ledger.getXpub({ session, originPath });
+    const unvaultKeyExpression = `[${connected.masterFingerprint}${originPath}]${primaryXpub}/0/*`;
+    const { BIP32 } = ensureDescriptorsFactoryInstance();
+    const seed = crypto.getRandomValues(new Uint8Array(32));
+    const ephemeral = BIP32.fromSeed(seed, networks.regtest);
+    seed.fill(0);
+    const fingerprint = Buffer.from(ephemeral.fingerprint).toString('hex');
+    const ephemeralXpub = ephemeral
+      .derivePath(`m${originPath}`)
+      .neutered()
+      .toBase58();
+    const descriptor = createTriggerDescriptor({
+      unvaultKeyExpression,
+      rescueKeyExpression: `[${fingerprint}${originPath}]${ephemeralXpub}/0/*`,
+      lockBlocks
+    });
+    onStep('register');
+    await ledger.registerPolicy({ session, descriptor, name: 'Rewind Vault' });
+    return true;
+  } catch (error) {
+    if (
+      error !== null &&
+      typeof error === 'object' &&
+      'statusCode' in error &&
+      error.statusCode === 0x6985
+    )
+      return false; // The user declined the review on the Ledger.
+    throw error;
   } finally {
     await session.close();
   }

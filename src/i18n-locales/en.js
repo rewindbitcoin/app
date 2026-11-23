@@ -88,7 +88,23 @@ export default {
     accountReady: 'Account ready',
     openWallet: 'Open read-only wallet',
     readOnly:
-      'Read-only test wallet. Balance and history work without the device. Sending and vault recovery are not available yet.'
+      'Read-only test wallet. Balance and history work without the device. Sending and vault recovery are not available yet.',
+    previewVault: 'Preview vault setup',
+    vaultPreviewNotice:
+      'Regtest preview. Only confirmed funds from this Native SegWit account are considered. Fees are provisional. No transaction will be signed or sent.',
+    vaultRescueAddress: 'Rescue address',
+    vaultPackageFee: 'Estimated setup and backup fee',
+    connectSigner: 'Connect your hardware wallet.',
+    registerPreviewPolicy: 'Try vault policy on device',
+    readPolicyKey: 'If asked, approve the export of the public vault key on your device.',
+    approvePolicy: 'Review and approve the test vault policy on your device.',
+    policyPendingTitle: 'Device approval pending',
+    policyPendingMessage:
+      'Approve or reject the request on your device before going back.',
+    policyDeclined: 'Device approval was declined. Nothing was sent.',
+    policyReady: 'The device approved the test policy. No vault was created.',
+    previewNextSteps:
+      'In the complete flow, you will sign the funding transaction and the encrypted on-chain backup before publishing.'
   },
   wallet: {
     vaultTab: 'Vaults',
@@ -712,6 +728,7 @@ After you unfreeze the vault, any part of this reserve that was not needed comes
     securityLockTimeLabel: 'Theft-Protection Time-Lock',
     securityLockTimeDescription: 'Unlocks {{blocks}} after unfreeze',
     confirmationSpeedLabel: 'Mining Fee',
+    packageFeeRate: 'Package fee rate',
     lowerFeeRate: `Your available funds cannot create the minimum vault at this fee.
 
 Please lower the fee rate or add more funds.`,
@@ -868,6 +885,7 @@ Please keep the app open.`,
   feeRate: {
     waitingForRates: 'Waiting for BTC/{{currency}} rates...',
     waitingForEstimates: 'Waiting for fee estimates...',
+    noConfirmationEstimate: 'No confirmation estimate available',
     fee: 'Fee: {{amount}}',
     confirmationTime: 'Confirms in ~{{blocks}}',
     mayNotConfirm: 'May Never Confirm',

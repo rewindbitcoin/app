@@ -68,25 +68,29 @@ export const RESCUE_TX_VBYTES = uniqueSorted(
 );
 const BACKUP_P2WPKH_WITNESS_BYTES = [108, 109, 110, 111];
 
-const OP_RETURN_SCRIPT_BYTES =
-  ONCHAIN_BACKUP_PAYLOAD_BYTE_OPTIONS.map(opReturnScriptBytes);
-// output value (sats) = fixed 8-byte value.
-const OP_RETURN_OUTPUT_BYTES = OP_RETURN_SCRIPT_BYTES.map(outputBytes);
-
-// Fixed stripped (non-witness) overhead for a 1-input, 1-output transaction
-// excluding the output itself:
-//- 4 bytes version
-//- 1 byte input count
-//- 41 bytes input (prevout 36 + scriptLen 1 + sequence 4)
-//- 1 byte output count
-//- 4 bytes locktime
-const OP_RETURN_BACKUP_TX_STRIPPED_BYTES = OP_RETURN_OUTPUT_BYTES.map(
-  bytes => bytes + ONE_INPUT_TX_BASE_STRIPPED_BYTES
-);
-export const OP_RETURN_BACKUP_TX_VBYTES = uniqueSorted(
-  OP_RETURN_BACKUP_TX_STRIPPED_BYTES.flatMap(strippedBytes =>
+/** One P2WPKH input and one data push per zero-value output. */
+export const getOpReturnBackupTxVbytes = (payloadChunks: readonly number[]) => {
+  const strippedBytes =
+    ONE_INPUT_TX_BASE_STRIPPED_BYTES -
+    1 +
+    encodingLength(payloadChunks.length) +
+    payloadChunks.reduce(
+      (bytes, chunk) => bytes + outputBytes(opReturnScriptBytes(chunk)),
+      0
+    );
+  return uniqueSorted(
     BACKUP_P2WPKH_WITNESS_BYTES.map(witnessBytes =>
       Math.ceil((strippedBytes * 4 + witnessBytes) / 4)
     )
+  );
+};
+
+export const OP_RETURN_BACKUP_TX_VBYTES = uniqueSorted(
+  ONCHAIN_BACKUP_PAYLOAD_BYTE_OPTIONS.flatMap(bytes =>
+    getOpReturnBackupTxVbytes([bytes])
   )
+);
+
+export const MAX_SINGLE_OP_RETURN_BACKUP_TX_VSIZE = Math.max(
+  ...OP_RETURN_BACKUP_TX_VBYTES
 );

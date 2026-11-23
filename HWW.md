@@ -400,6 +400,28 @@ then paused, the app opened the wallet and found a confirmed 0.01234 BTC receipt
 on the isolated regtest chain. The Android production export excluded the
 Speculos onboarding screen and emulator endpoint.
 
+The regtest hardware account also offers **Preview vault setup** in
+development. It uses confirmed coins from the single Native SegWit account,
+automatic change, an adjustable provisional fee and no coin control. The
+review shows the amount, delay, rescue address, reserve, selected fee rate and
+estimated setup and backup fee.
+Vault setup uses the existing fee source for the selected network. When
+regtest only reports the relay floor, vault setup uses an explicit slider
+range based on the buildable package minimum and does not predict a
+confirmation time. The shared fee picker keeps its usual limits.
+The setup and review screens do not select a hardware vendor. Rewind selects
+the device adapter at policy approval; `descriptors` handles registration
+inside the selected session.
+On Android with Speculos, Ledger rejected and then approved the trial
+Miniscript policy on retry. While the device is waiting for a response, Back
+asks the user to approve or reject on the device before leaving. The trial key
+and receipt are not saved. The preview does not sign or broadcast transactions.
+
+The estimate currently budgets a draft 300-byte record in four data outputs
+(426 vB worst case with one P2WPKH input). The estimator also handles a single
+data output. The real backup writer and reader are unchanged until the new
+versioned format is ready.
+
 HWW mode can simplify Advanced to one active account, compatible inputs and
 automatic same-policy change. Mixed-account transactions are out of scope, not
 a reason to delay the normal HWW integration. Different vault policies can also

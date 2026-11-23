@@ -53,6 +53,7 @@ import {
   MAX_TRIGGER_FEERATE,
   PRESIGNED_RESCUE_FEERATE
 } from '../dist/src/app/lib/vaultFees';
+import { MAX_SINGLE_OP_RETURN_BACKUP_TX_VSIZE } from '../dist/src/app/lib/vaultSizes';
 
 type InitUnfreezeData = {
   txHex: string;
@@ -208,6 +209,7 @@ describe('E2E: Multiple Pre-Signed txs Vault', () => {
       vaultedAmount: BigInt(VAULTED_AMOUNT),
       unvaultKeyExpression: unvaultKey,
       packageFeeRate: 2,
+      backupTxVsize: MAX_SINGLE_OP_RETURN_BACKUP_TX_VSIZE,
       presignedTriggerFeeRate: getPresignedTriggerFeeRate(vaultMode),
       presignedRescueFeeRate: PRESIGNED_RESCUE_FEERATE,
       maxTriggerFeeRate: MAX_TRIGGER_FEERATE,

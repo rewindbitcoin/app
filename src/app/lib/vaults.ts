@@ -96,11 +96,7 @@ import {
   P2A_OUTPUT_SCRIPT
 } from './p2aPolicy';
 
-import {
-  OP_RETURN_BACKUP_TX_VBYTES,
-  RESCUE_TX_VBYTES,
-  TRIGGER_TX_VBYTES
-} from './vaultSizes';
+import { RESCUE_TX_VBYTES, TRIGGER_TX_VBYTES } from './vaultSizes';
 import { generateMnemonic } from 'bip39';
 import { parseVaultIndex } from './rewindPaths';
 
@@ -120,6 +116,8 @@ export type VaultSettings = {
    * This is not the final feerate of the vault tx alone.
    */
   packageFeeRate: number;
+  /** Backup transaction size used for both the quote and funding. */
+  backupTxVsize: number;
   lockBlocks: number;
   /** It's important to have the same accounts and utxosData reference as
    * used in SetUpVaultScreen. These were used to compute the package fee
@@ -143,6 +141,11 @@ export type VaultSettings = {
    * display the same fiat values
    */
   btcFiat: number | undefined;
+  fundingQuote?: {
+    vaultedAmount: number;
+    packageFee: number;
+    triggerReserveValue: number;
+  };
 };
 
 export type Vault = {
@@ -923,8 +926,6 @@ export const getP2AVaultFundingBreakdown = ({
 const getMinimumVaultTxFeeRate = (vaultMode: 'P2A_TRUC' | 'P2A_NON_TRUC') =>
   vaultMode === 'P2A_TRUC' ? 0 : MIN_FEE_RATE;
 
-const MAX_BACKUP_TX_VSIZE = Math.max(...OP_RETURN_BACKUP_TX_VBYTES);
-
 /**
  * Runs the initial vault coinselection using the user-selected fee rate.
  *
@@ -953,6 +954,7 @@ export const coinSelectVaultTx = moize.shallow(
     triggerReserveValue,
     changeOutput,
     packageFeeRate,
+    backupTxVsize,
     vaultMode,
     vaultedAmount,
     shiftFeesToBackupTx
@@ -969,6 +971,7 @@ export const coinSelectVaultTx = moize.shallow(
     triggerReserveValue?: bigint;
     changeOutput: OutputInstance;
     packageFeeRate: number;
+    backupTxVsize: number;
     vaultMode: 'P2A_TRUC' | 'P2A_NON_TRUC';
     vaultedAmount: bigint | 'MAX_FUNDS';
     shiftFeesToBackupTx: boolean;
@@ -987,7 +990,11 @@ export const coinSelectVaultTx = moize.shallow(
         coinControl,
         vaultOutput,
         backupOutput,
-        backupFunding: getBackupFunding(packageFeeRate, backupOutput),
+        backupFunding: getBackupFunding(
+          packageFeeRate,
+          backupOutput,
+          backupTxVsize
+        ),
         changeOutput,
         feeRate: packageFeeRate,
         minimumFeeRate: MIN_FEE_RATE,
@@ -999,7 +1006,11 @@ export const coinSelectVaultTx = moize.shallow(
       const minimumVaultTxFeeRate = getMinimumVaultTxFeeRate(vaultMode); //0 || 0.1
       if (packageFeeRate < minimumVaultTxFeeRate)
         throw new Error('packageFeeRate below minimum vault tx fee rate');
-      const lowestBackupFunding = getBackupFunding(MIN_FEE_RATE, backupOutput); //dust or 0.1 * vault tx size
+      const lowestBackupFunding = getBackupFunding(
+        MIN_FEE_RATE,
+        backupOutput,
+        backupTxVsize
+      );
 
       // Solve `backupFunding` by fixed-point iteration.
       // There is no simple one-shot calculation here because:
@@ -1035,7 +1046,7 @@ export const coinSelectVaultTx = moize.shallow(
         if (typeof selected === 'string') return selected; //Forward errors
 
         const candidatePackageFee = BigInt(
-          Math.ceil(packageFeeRate * (selected.vsize + MAX_BACKUP_TX_VSIZE))
+          Math.ceil(packageFeeRate * (selected.vsize + backupTxVsize))
         );
 
         //console.log({
@@ -1061,7 +1072,8 @@ export const coinSelectVaultTx = moize.shallow(
       );
       const backupFundingAtPackageFeeRate = getBackupFunding(
         packageFeeRate,
-        backupOutput
+        backupOutput,
+        backupTxVsize
       );
       const selected = regularCoinSelectVaultTx({
         utxosData,
@@ -1349,6 +1361,7 @@ const buildVaultTxContext = async ({
   presignedTriggerFeeRate,
   maxTriggerFeeRate,
   packageFeeRate,
+  backupTxVsize,
   utxosData,
   coinControl,
   vaultedAmount,
@@ -1369,6 +1382,7 @@ const buildVaultTxContext = async ({
   /** Trigger package-feerate ceiling used to size the dedicated reserve. */
   maxTriggerFeeRate: number;
   packageFeeRate: number;
+  backupTxVsize: number;
   vaultedAmount: bigint | 'MAX_FUNDS';
   utxosData: UtxosData;
   /**
@@ -1429,6 +1443,7 @@ const buildVaultTxContext = async ({
     backupOutput,
     changeOutput,
     packageFeeRate,
+    backupTxVsize,
     vaultMode,
     vaultedAmount,
     shiftFeesToBackupTx,
@@ -1450,6 +1465,7 @@ export const createVault = async ({
   vaultedAmount,
   unvaultKeyExpression,
   packageFeeRate,
+  backupTxVsize,
   presignedTriggerFeeRate,
   presignedRescueFeeRate,
   maxTriggerFeeRate,
@@ -1470,6 +1486,7 @@ export const createVault = async ({
   unvaultKeyExpression: string;
   /** Selected fee-rate target for the vault tx plus the backup tx package. */
   packageFeeRate: number;
+  backupTxVsize: number;
   /** Mode-specific fee rate baked directly into the trigger parent transaction. */
   presignedTriggerFeeRate: number;
   /** Fee rate baked directly into the presigned rescue parent transaction. */
@@ -1513,6 +1530,7 @@ export const createVault = async ({
     presignedTriggerFeeRate,
     maxTriggerFeeRate,
     packageFeeRate,
+    backupTxVsize,
     utxosData,
     coinControl,
     vaultedAmount,

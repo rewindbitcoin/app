@@ -1,7 +1,12 @@
 // Copyright (C) 2026 Jose-Luis Landabaso - https://rewindbitcoin.com
 // Licensed under the GNU GPL v3 or later. See the LICENSE file for details.
 
-import { MIN_FEE_RATE } from './fees';
+import {
+  computeMaxAllowedFeeRate,
+  MIN_FEE_RATE,
+  type FeeEstimates
+} from './fees';
+import type { NetworkId } from './network';
 import { RESCUE_TX_VBYTES, TRIGGER_TX_VBYTES } from './vaultSizes';
 
 // On-chain backup restore depends on these policy values. If they ever
@@ -30,3 +35,27 @@ export const getPresignedTriggerParentFee = (presignedTriggerFeeRate: number) =>
 
 export const getPresignedRescueParentFee = (presignedRescueFeeRate: number) =>
   getPresignedParentFee(RESCUE_TX_VBYTES, presignedRescueFeeRate);
+
+export const VAULT_PACKAGE_FEE_RATE_STEP = 0.01;
+
+export const getVaultConfirmationEstimates = (
+  feeEstimates: FeeEstimates,
+  networkId: NetworkId
+): FeeEstimates =>
+  // On an idle regtest chain, electrs can report the relay floor for every
+  // target even when Core has no estimates. The floor predicts no time.
+  networkId === 'REGTEST' &&
+  Object.values(feeEstimates).every(rate => rate <= MIN_FEE_RATE)
+    ? {}
+    : feeEstimates;
+
+export const getVaultPackageFeeRateLimit = (
+  feeEstimates: FeeEstimates,
+  min: number
+) => {
+  const estimatedLimit = computeMaxAllowedFeeRate(feeEstimates);
+  // Keep the usual cap whenever it leaves room for an adjustable fee.
+  return estimatedLimit >= min + VAULT_PACKAGE_FEE_RATE_STEP
+    ? { max: estimatedLimit, usesEstimatedLimit: true }
+    : { max: min * 2, usesEstimatedLimit: false };
+};

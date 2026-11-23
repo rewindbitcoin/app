@@ -639,9 +639,27 @@ const WalletHomeScreen = () => {
             faucetPending={faucetPending}
           />
           {isHardwareWallet && (
-            <Text className="px-4 py-3 text-sm text-slate-600 max-w-screen-sm self-center w-full">
-              {t('hardwareWallet.readOnly')}
-            </Text>
+            <View className="px-4 py-3 gap-3 max-w-screen-sm self-center w-full">
+              <Text className="text-sm text-slate-600">
+                {t('hardwareWallet.readOnly')}
+              </Text>
+              {__DEV__ &&
+                wallet.networkId === 'REGTEST' &&
+                discoveryReady &&
+                accounts &&
+                accounts[signer.account] &&
+                Object.keys(accounts).length === 1 &&
+                utxosData &&
+                historyData &&
+                vaultsStatuses && (
+                  <Button
+                    testID="preview-hardware-vault"
+                    onPress={handleFreeze}
+                  >
+                    {t('hardwareWallet.previewVault')}
+                  </Button>
+                )}
+            </View>
           )}
         </View>
 

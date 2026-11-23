@@ -750,12 +750,11 @@ export const getOnChainBackupDescriptor = ({
  */
 export const getBackupFunding = (
   backupTxFeeRate: number,
-  backupOutput: OutputInstance
+  backupOutput: OutputInstance,
+  backupTxVsize: number
 ): bigint =>
   maxBigInt(
-    BigInt(
-      Math.ceil(Math.max(...OP_RETURN_BACKUP_TX_VBYTES) * backupTxFeeRate)
-    ),
+    BigInt(Math.ceil(backupTxVsize * backupTxFeeRate)),
     dustThreshold(backupOutput) + BigInt(1)
   );
 

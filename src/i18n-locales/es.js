@@ -84,7 +84,23 @@ export default {
     accountReady: 'Cuenta lista',
     openWallet: 'Abrir billetera de solo lectura',
     readOnly:
-      'Billetera de pruebas de solo lectura. Puedes ver el saldo y el historial sin el dispositivo. Aún no se puede enviar ni recuperar bóvedas.'
+      'Billetera de pruebas de solo lectura. Puedes ver el saldo y el historial sin el dispositivo. Aún no se puede enviar ni recuperar bóvedas.',
+    previewVault: 'Previsualizar una bóveda',
+    vaultPreviewNotice:
+      'Vista previa en regtest. Solo se usan fondos confirmados de esta cuenta SegWit nativa para los cálculos. Las comisiones son provisionales. No se firma ni se envía ninguna transacción.',
+    vaultRescueAddress: 'Dirección de rescate',
+    vaultPackageFee: 'Comisión estimada de financiación y copia',
+    connectSigner: 'Conecta tu billetera hardware.',
+    registerPreviewPolicy: 'Probar la política en el dispositivo',
+    readPolicyKey: 'Si el dispositivo te lo pide, aprueba la exportación de la clave pública de la bóveda.',
+    approvePolicy: 'Revisa y aprueba la política de prueba en el dispositivo.',
+    policyPendingTitle: 'Aprobación pendiente en el dispositivo',
+    policyPendingMessage:
+      'Aprueba o rechaza la solicitud en el dispositivo antes de volver atrás.',
+    policyDeclined: 'Se rechazó la aprobación en el dispositivo. No se envió nada.',
+    policyReady: 'El dispositivo aprobó la política de prueba. No se creó ninguna bóveda.',
+    previewNextSteps:
+      'En el flujo completo, firmarás la financiación y la copia cifrada en cadena antes de publicarlas.'
   },
   wallet: {
     vaultTab: 'Bóvedas',
@@ -667,6 +683,7 @@ Después de descongelar la bóveda, la parte de esta reserva que no haya sido ne
     securityLockTimeLabel: 'Tiempo de Bloqueo Anti-robo',
     securityLockTimeDescription: 'Desbloqueo {{blocks}} tras descongelar',
     confirmationSpeedLabel: 'Comisión de minería',
+    packageFeeRate: 'Tarifa del paquete',
     lowerFeeRate: `Tus fondos disponibles no pueden crear la bóveda mínima con esta comisión.
 
 Por favor, reduce la comisión o agrega más fondos.`,
@@ -806,6 +823,7 @@ Por favor, mantén la app abierta.`,
   feeRate: {
     waitingForRates: 'Cargando el cambio BTC/{{currency}}...',
     waitingForEstimates: 'Cargando estimaciones de comisiones...',
+    noConfirmationEstimate: 'No hay estimación de confirmación',
     fee: 'Comisión: {{amount}}',
     confirmationTime: 'Confirmación en ~{{blocks}}',
     mayNotConfirm: 'Podría no confirmarse',

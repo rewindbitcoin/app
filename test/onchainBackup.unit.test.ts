@@ -21,6 +21,7 @@ import { toHex } from 'uint8array-tools';
 import { fixtures } from './fixtutres';
 import {
   createOnChainBackupTx,
+  getBackupFunding,
   fetchOnChainVaults
 } from '../dist/src/app/lib/backup/onchain';
 import {
@@ -35,6 +36,7 @@ import { getVaultIdentity } from '../dist/src/app/lib/backup/vaultIdentity';
 import {
   createColdAddress,
   createUnvaultKeyExpression,
+  DUMMY_BACKUP_OUTPUT,
   getDefaultAccount,
   getMasterNode
 } from '../dist/src/app/lib/vaultDescriptors';
@@ -50,12 +52,27 @@ import {
   PRESIGNED_RESCUE_FEERATE
 } from '../dist/src/app/lib/vaultFees';
 import { type Signer, type Signers } from '../dist/src/app/lib/wallets';
+import {
+  getOpReturnBackupTxVbytes,
+  MAX_SINGLE_OP_RETURN_BACKUP_TX_VSIZE
+} from '../dist/src/app/lib/vaultSizes';
 
 const { Output } = DescriptorsFactory(secp256k1);
 initEccLib(secp256k1);
 const network = networks.regtest;
 const networkId = 'REGTEST';
 const REW_MAGIC_HEX = toHex(ONCHAIN_BACKUP_MAGIC);
+
+test('backup size and budget account for every OP_RETURN output', () => {
+  const single = getOpReturnBackupTxVbytes([200]);
+  const split = getOpReturnBackupTxVbytes([80, 80, 40]);
+  expect(single).toEqual([290, 291]);
+  expect(split).toEqual([313, 314]);
+  expect(getOpReturnBackupTxVbytes([80, 80, 80, 60])).toEqual([425, 426]);
+  const backupOutput = DUMMY_BACKUP_OUTPUT(network);
+  expect(getBackupFunding(10, backupOutput, Math.max(...single))).toBe(2910n);
+  expect(getBackupFunding(10, backupOutput, Math.max(...split))).toBe(3140n);
+});
 
 const extractRewPayload = (txHex: string) => {
   const tx = Transaction.fromHex(txHex);
@@ -210,6 +227,7 @@ describe('on-chain backup unit tests', () => {
       vaultedAmount: BigInt(VAULTED_AMOUNT),
       unvaultKeyExpression,
       packageFeeRate: 2,
+      backupTxVsize: MAX_SINGLE_OP_RETURN_BACKUP_TX_VSIZE,
       presignedTriggerFeeRate: getPresignedTriggerFeeRate(vaultMode),
       presignedRescueFeeRate: PRESIGNED_RESCUE_FEERATE,
       maxTriggerFeeRate: MAX_TRIGGER_FEERATE,

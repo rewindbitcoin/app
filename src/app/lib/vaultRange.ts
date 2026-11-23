@@ -22,7 +22,7 @@ import { getAdditionalP2AOutputValue } from './p2aReserve';
 import { getTriggerAnchorValue } from './p2aPolicy';
 import { toBigInt, toNumber } from './sats';
 import { MIN_FEE_RATE } from './fees';
-import { OP_RETURN_BACKUP_TX_VBYTES, TRIGGER_TX_VBYTES } from './vaultSizes';
+import { TRIGGER_TX_VBYTES } from './vaultSizes';
 
 type VaultSetupEstimate = {
   packageFee: number;
@@ -30,8 +30,6 @@ type VaultSetupEstimate = {
   triggerReserveValue: number;
   vaultedAmount: number;
 };
-
-const MAX_BACKUP_TX_VSIZE = Math.max(...OP_RETURN_BACKUP_TX_VBYTES);
 
 export const estimateMaxVaultAmount = moize.shallow(
   ({
@@ -43,7 +41,8 @@ export const estimateMaxVaultAmount = moize.shallow(
     triggerReserveValue,
     changeOutput,
     vaultMode,
-    packageFeeRate
+    packageFeeRate,
+    backupTxVsize
   }: {
     utxosData: UtxosData;
     /**
@@ -58,6 +57,7 @@ export const estimateMaxVaultAmount = moize.shallow(
     changeOutput: OutputInstance;
     vaultMode: 'P2A_TRUC' | 'P2A_NON_TRUC';
     packageFeeRate: number;
+    backupTxVsize: number;
   }): VaultSetupEstimate | undefined => {
     const shouldFundTriggerReserve = triggerReserveValue > BigInt(0);
     const selected = coinSelectVaultTx({
@@ -67,6 +67,7 @@ export const estimateMaxVaultAmount = moize.shallow(
       backupOutput,
       changeOutput,
       packageFeeRate,
+      backupTxVsize,
       vaultMode,
       vaultedAmount: 'MAX_FUNDS',
       shiftFeesToBackupTx: true,
@@ -84,7 +85,7 @@ export const estimateMaxVaultAmount = moize.shallow(
     return {
       packageFee,
       packageFeeRate: Number(
-        (packageFee / (selected.vsize + MAX_BACKUP_TX_VSIZE)).toFixed(2)
+        (packageFee / (selected.vsize + backupTxVsize)).toFixed(2)
       ),
       triggerReserveValue: toNumber(finalTriggerReserveValue),
       vaultedAmount: toNumber(getTargetValue(selected.targets, vaultOutput))
@@ -111,6 +112,7 @@ const estimateMinimumVaultSetup = moize.shallow(
     changeOutput,
     lockBlocks,
     packageFeeRate,
+    backupTxVsize,
     vaultMode,
     presignedTriggerFeeRate,
     presignedRescueFeeRate
@@ -130,6 +132,7 @@ const estimateMinimumVaultSetup = moize.shallow(
     changeOutput: OutputInstance;
     lockBlocks: number;
     packageFeeRate: number;
+    backupTxVsize: number;
     /**
      * Structural vault mode. P2A_TRUC uses version-3 parents; anchor value is
      * action-specific. P2A_NON_TRUC uses version-2 parents with funded anchors.
@@ -156,6 +159,7 @@ const estimateMinimumVaultSetup = moize.shallow(
       backupOutput,
       changeOutput,
       packageFeeRate,
+      backupTxVsize,
       vaultMode,
       vaultedAmount: toBigInt(vaultedAmount),
       shiftFeesToBackupTx: true,
@@ -174,7 +178,7 @@ const estimateMinimumVaultSetup = moize.shallow(
         vaultedAmount,
         packageFee,
         packageFeeRate: Number(
-          (packageFee / (selected.vsize + MAX_BACKUP_TX_VSIZE)).toFixed(2)
+          (packageFee / (selected.vsize + backupTxVsize)).toFixed(2)
         ),
         triggerReserveValue: toNumber(finalTriggerReserveValue)
       };
@@ -188,7 +192,7 @@ const estimateMinimumVaultSetup = moize.shallow(
         [vaultOutput, backupOutput, changeOutput]
       );
       const backupFunding = toNumber(
-        getBackupFunding(packageFeeRate, backupOutput)
+        getBackupFunding(packageFeeRate, backupOutput, backupTxVsize)
       );
       const vaultTxFeeRate = vaultMode === 'P2A_TRUC' ? 0 : MIN_FEE_RATE;
       const packageFee =
@@ -197,7 +201,7 @@ const estimateMinimumVaultSetup = moize.shallow(
         vaultedAmount,
         packageFee,
         packageFeeRate: Number(
-          (packageFee / (vaultTxSize + MAX_BACKUP_TX_VSIZE)).toFixed(2)
+          (packageFee / (vaultTxSize + backupTxVsize)).toFixed(2)
         ),
         triggerReserveValue: toNumber(triggerReserveValue)
       };
@@ -212,6 +216,7 @@ export const estimateVaultSetupRange = moize.shallow(
     coldAddress,
     minimumPackageFeeRate,
     packageFeeRate = null,
+    backupTxVsize,
     lockBlocks,
     network,
     vaultMode,
@@ -229,6 +234,7 @@ export const estimateVaultSetupRange = moize.shallow(
     coldAddress: string;
     minimumPackageFeeRate: number;
     packageFeeRate?: number | null;
+    backupTxVsize: number;
     lockBlocks: number;
     network: Network;
     /**
@@ -269,6 +275,7 @@ export const estimateVaultSetupRange = moize.shallow(
         changeOutput,
         lockBlocks,
         packageFeeRate: minimumPackageFeeRate,
+        backupTxVsize,
         vaultMode,
         presignedTriggerFeeRate,
         presignedRescueFeeRate
@@ -282,7 +289,8 @@ export const estimateVaultSetupRange = moize.shallow(
         triggerReserveValue,
         changeOutput,
         vaultMode,
-        packageFeeRate: minimumPackageFeeRate
+        packageFeeRate: minimumPackageFeeRate,
+        backupTxVsize
       }),
       maxVaultAtSelectedPackageFeeRate: estimateMaxVaultAmount({
         utxosData,
@@ -293,6 +301,7 @@ export const estimateVaultSetupRange = moize.shallow(
         triggerReserveValue,
         changeOutput,
         vaultMode,
+        backupTxVsize,
         packageFeeRate:
           packageFeeRate !== null ? packageFeeRate : minimumPackageFeeRate
       })

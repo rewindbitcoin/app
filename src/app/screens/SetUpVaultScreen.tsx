@@ -18,6 +18,7 @@ import { useNavigation } from '@react-navigation/native';
 import { Text, View } from 'react-native';
 import {
   Button,
+  CardEditableSlider,
   IconType,
   KeyboardAwareScrollView,
   Modal
@@ -47,17 +48,16 @@ import {
 import useFirstDefinedValue from '../../common/hooks/useFirstDefinedValue';
 import useArrayChangeDetector from '../../common/hooks/useArrayChangeDetector';
 
-import {
-  computeMaxAllowedFeeRate,
-  FeeEstimates,
-  MIN_FEE_RATE,
-  pickFeeEstimate
-} from '../lib/fees';
+import { FeeEstimates, MIN_FEE_RATE, pickFeeEstimate } from '../lib/fees';
 import { formatBtc } from '../lib/btcRates';
+import { formatFeeRate } from '../lib/format';
 import {
   getPresignedTriggerFeeRate,
+  getVaultConfirmationEstimates,
+  getVaultPackageFeeRateLimit,
   MAX_TRIGGER_FEERATE,
-  PRESIGNED_RESCUE_FEERATE
+  PRESIGNED_RESCUE_FEERATE,
+  VAULT_PACKAGE_FEE_RATE_STEP
 } from '../lib/vaultFees';
 import {
   estimateMaxVaultAmount,
@@ -72,11 +72,20 @@ import { useLocalization } from '../hooks/useLocalization';
 import { batchedUpdates } from '~/common/lib/batchedUpdates';
 import { toBigInt, toNumber } from '../lib/sats';
 import { getTriggerAnchorValue } from '../lib/p2aPolicy';
-import { TRIGGER_TX_VBYTES } from '../lib/vaultSizes';
+import {
+  getOpReturnBackupTxVbytes,
+  MAX_SINGLE_OP_RETURN_BACKUP_TX_VSIZE,
+  TRIGGER_TX_VBYTES
+} from '../lib/vaultSizes';
 import {
   accountsFingerprint,
   utxoFingerprint
 } from '../lib/walletFingerprints';
+
+// Estimate only until the hardware backup codec supplies the actual outputs.
+const HARDWARE_BACKUP_ESTIMATED_VSIZE = Math.max(
+  ...getOpReturnBackupTxVbytes([80, 80, 80, 60])
+);
 
 export default function VaultSetUp({
   onVaultSetUpComplete
@@ -93,6 +102,7 @@ export default function VaultSetUp({
 
   const {
     wallet,
+    signers,
     feeEstimates: feeEstimatesRealTime,
     btcFiat: btcFiatRealTime,
     utxosData,
@@ -107,7 +117,14 @@ export default function VaultSetUp({
 
   //Cache to avoid flickering in the Sliders
   const btcFiat = useFirstDefinedValue<number>(btcFiatRealTime);
-  const feeEstimates = useFirstDefinedValue<FeeEstimates>(feeEstimatesRealTime);
+  const liveFeeEstimates =
+    useFirstDefinedValue<FeeEstimates>(feeEstimatesRealTime);
+  const signer = signers?.[0];
+  const isHardwareWallet = signer !== undefined && signer.type !== 'SOFTWARE';
+  const hardwareAccount = isHardwareWallet ? signer.account : undefined;
+  const backupTxVsize = isHardwareWallet
+    ? HARDWARE_BACKUP_ESTIMATED_VSIZE
+    : MAX_SINGLE_OP_RETURN_BACKUP_TX_VSIZE;
 
   if (!utxosData)
     throw new Error('SetUpVaultScreen cannot be called with unset raw utxos');
@@ -121,12 +138,21 @@ export default function VaultSetUp({
     );
   if (!accounts)
     throw new Error('SetUpVaultScreen cannot be called with unset accounts');
+  if (
+    hardwareAccount &&
+    (Object.keys(accounts).length !== 1 || !accounts[hardwareAccount])
+  )
+    throw new Error('Hardware vault funding requires one account');
   if (!networkId)
     throw new Error('SetUpVaultScreen cannot be called with unset networkId');
-  if (!feeEstimates)
+  if (!liveFeeEstimates && networkId !== 'REGTEST')
     throw new Error(
       'SetUpVaultScreen cannot be called with unset feeEstimates'
     );
+  const feeEstimates = getVaultConfirmationEstimates(
+    liveFeeEstimates ?? {},
+    networkId
+  );
   const rawUtxosData = utxosData;
   const network = networkMapping[networkId];
 
@@ -138,7 +164,9 @@ export default function VaultSetUp({
   const { locale, currency } = useLocalization();
 
   const vaultMode =
-    networkId === 'BITCOIN' ? 'P2A_TRUC' : settings.TESTING_VAULT_MODE;
+    isHardwareWallet || networkId === 'BITCOIN'
+      ? 'P2A_TRUC'
+      : settings.TESTING_VAULT_MODE;
   const {
     utxosData: vaultableUtxosData,
     utxosAvailability: vaultUtxosAvailability
@@ -251,33 +279,39 @@ export default function VaultSetUp({
     () =>
       customChangeDescriptorWithIndex
         ? computeOutput(customChangeDescriptorWithIndex, network)
-        : DUMMY_CHANGE_OUTPUT(getPreferredAccount(), network),
-    [customChangeDescriptorWithIndex, getPreferredAccount, network]
+        : DUMMY_CHANGE_OUTPUT(
+            hardwareAccount ?? getPreferredAccount(),
+            network
+          ),
+    [
+      customChangeDescriptorWithIndex,
+      getPreferredAccount,
+      hardwareAccount,
+      network
+    ]
   );
 
   const presignedTriggerFeeRate = getPresignedTriggerFeeRate(vaultMode);
-  const maxFeeRate = computeMaxAllowedFeeRate(feeEstimates);
   // Lowest target package fee rate. The UI later derives the real minimum
   // obtainable package fee rate from this low-end build and clamps the slider to it.
   const minimumTargetPackageFeeRate = MIN_FEE_RATE;
-  const { feeEstimate: pickedInitialPackageFeeRate } = pickFeeEstimate(
-    feeEstimates,
-    settings.INITIAL_CONFIRMATION_TIME
-  );
-  const initialPackageFeeRate = Math.min(
-    maxFeeRate,
-    Math.max(pickedInitialPackageFeeRate, minimumTargetPackageFeeRate)
-  );
+  const pickedInitialPackageFeeRate = Object.keys(feeEstimates).length
+    ? pickFeeEstimate(feeEstimates, settings.INITIAL_CONFIRMATION_TIME)
+        .feeEstimate
+    : undefined;
   const [userSelectedPackageFeeRate, setUserSelectedPackageFeeRate] = useState<
     number | null
-  >(initialPackageFeeRate);
+  >(
+    Math.max(
+      pickedInitialPackageFeeRate ?? minimumTargetPackageFeeRate,
+      minimumTargetPackageFeeRate
+    )
+  );
   const selectedTargetPackageFeeRate =
-    userSelectedPackageFeeRate === null
-      ? null
-      : userSelectedPackageFeeRate >= minimumTargetPackageFeeRate &&
-          userSelectedPackageFeeRate <= maxFeeRate
-        ? userSelectedPackageFeeRate
-        : null;
+    userSelectedPackageFeeRate !== null &&
+    userSelectedPackageFeeRate >= minimumTargetPackageFeeRate
+      ? userSelectedPackageFeeRate
+      : null;
 
   const {
     maxVaultAtSelectedPackageFeeRate,
@@ -293,6 +327,7 @@ export default function VaultSetUp({
     network,
     changeOutput: changeOutputForEstimates,
     vaultMode,
+    backupTxVsize,
     presignedTriggerFeeRate,
     presignedRescueFeeRate: PRESIGNED_RESCUE_FEERATE,
     maxTriggerFeeRate: MAX_TRIGGER_FEERATE
@@ -308,6 +343,7 @@ export default function VaultSetUp({
         network,
         changeOutput: changeOutputForEstimates,
         vaultMode,
+        backupTxVsize,
         presignedTriggerFeeRate,
         presignedRescueFeeRate: PRESIGNED_RESCUE_FEERATE,
         maxTriggerFeeRate: MAX_TRIGGER_FEERATE
@@ -327,44 +363,66 @@ export default function VaultSetUp({
     network,
     changeOutput: changeOutputForEstimates,
     vaultMode,
+    backupTxVsize,
     presignedTriggerFeeRate,
     presignedRescueFeeRate: PRESIGNED_RESCUE_FEERATE,
     maxTriggerFeeRate: MAX_TRIGGER_FEERATE
   });
   const isVaultPossible =
-    maxFeeRate >= minimumTargetPackageFeeRate &&
     maxVaultAtMinimumPackageFeeRate !== undefined &&
     maxVaultAtMinimumPackageFeeRate.vaultedAmount >=
       minimumVaultSetup.vaultedAmount;
+  // Derive the slider bounds from the package that coin selection can build,
+  // not just from the node's fee estimates.
+  const minimumPackageFeeRate = Math.max(
+    minimumTargetPackageFeeRate,
+    isVaultPossible ? maxVaultAtMinimumPackageFeeRate.packageFeeRate : 0
+  );
+  const { max: maxFeeRate, usesEstimatedLimit } = getVaultPackageFeeRateLimit(
+    feeEstimates,
+    minimumPackageFeeRate
+  );
+  const initialPackageFeeRate = Math.min(
+    maxFeeRate,
+    Math.max(
+      minimumPackageFeeRate,
+      selectedTargetPackageFeeRate ??
+        pickedInitialPackageFeeRate ??
+        minimumPackageFeeRate
+    )
+  );
+  const packageFeeRate =
+    selectedTargetPackageFeeRate === null ||
+    selectedTargetPackageFeeRate > maxFeeRate
+      ? null
+      : Math.max(selectedTargetPackageFeeRate, minimumPackageFeeRate);
   const maxVaultedAmount =
     maxVaultAtSelectedPackageFeeRate?.vaultedAmount ?? null;
   const isValidVaultAmountRange =
-    selectedTargetPackageFeeRate !== null &&
+    packageFeeRate !== null &&
     maxVaultedAmount !== null &&
     maxVaultedAmount >= minimumVaultSetup.vaultedAmount;
   const canBuildAtMinimumFeeAssumingAutoCoinSelection =
-    maxFeeRate >= minimumTargetPackageFeeRate &&
     vaultSetupRangeAssumingAutoCoinSelection.maxVaultAtMinimumPackageFeeRate !==
       undefined &&
     vaultSetupRangeAssumingAutoCoinSelection.maxVaultAtMinimumPackageFeeRate
       .vaultedAmount >=
       vaultSetupRangeAssumingAutoCoinSelection.minimumVaultSetup.vaultedAmount;
   const canBuildAtSelectedFeeAssumingAutoCoinSelection =
-    selectedTargetPackageFeeRate !== null &&
+    packageFeeRate !== null &&
     vaultSetupRangeAssumingAutoCoinSelection.maxVaultAtSelectedPackageFeeRate !==
       undefined &&
     vaultSetupRangeAssumingAutoCoinSelection.maxVaultAtSelectedPackageFeeRate
       .vaultedAmount >=
       vaultSetupRangeAssumingAutoCoinSelection.minimumVaultSetup.vaultedAmount;
   const selectedFeeNeedsConfirmation =
-    selectedTargetPackageFeeRate !== null &&
+    packageFeeRate !== null &&
     !canBuildAtSelectedFeeAssumingAutoCoinSelection &&
     hasPendingUtxos &&
     rawVaultRange.maxVaultAtSelectedPackageFeeRate !== undefined &&
     rawVaultRange.maxVaultAtSelectedPackageFeeRate.vaultedAmount >=
       rawVaultRange.minimumVaultSetup.vaultedAmount;
   const isRawVaultPossible =
-    maxFeeRate >= minimumTargetPackageFeeRate &&
     rawVaultRange.maxVaultAtMinimumPackageFeeRate !== undefined &&
     rawVaultRange.maxVaultAtMinimumPackageFeeRate.vaultedAmount >=
       rawVaultRange.minimumVaultSetup.vaultedAmount;
@@ -436,19 +494,6 @@ export default function VaultSetUp({
             maxVaultAtSelectedPackageFeeRate.vaultedAmount
         ? userSelectedVaultedAmount
         : null;
-  // This is the minFeeRate that goes into the Fee slider.
-  // If no vault can be built yet, there is no real minimum buildable package fee
-  // rate. Fall back to the target floor as a stable placeholder; the slider is
-  // hidden in that state anyway.
-  const minimumPackageFeeRate = isVaultPossible
-    ? maxVaultAtMinimumPackageFeeRate.packageFeeRate
-    : minimumTargetPackageFeeRate;
-  // Clamp the user's selected target to the real minimum buildable package fee
-  // rate. Just in case the slider range changes due to utxos change, ...
-  const packageFeeRate =
-    selectedTargetPackageFeeRate === null
-      ? null
-      : Math.max(selectedTargetPackageFeeRate, minimumPackageFeeRate);
 
   const onUserSelectedVaultedAmountChange = useCallback(
     (userSelectedVaultedAmount: number | null, type: 'USER' | 'RESET') => {
@@ -462,53 +507,6 @@ export default function VaultSetUp({
     },
     [maxVaultedAmount]
   );
-
-  const handleOK = useCallback(() => {
-    if (
-      packageFeeRate === null ||
-      vaultedAmount === null ||
-      lockBlocks === null ||
-      coldAddress === null
-    )
-      throw new Error('Cannot process Vault');
-
-    // Avoid opening CREATE_VAULT only to pop it during its push transition.
-    if (wallet?.lastP2PBackupVaultIndex === undefined) {
-      netToast(false, t('createVault.backupScanPending'));
-      return;
-    }
-
-    onVaultSetUpComplete({
-      vaultedAmount: isMaxVaultedAmount ? 'MAX_FUNDS' : vaultedAmount,
-      coldAddress,
-      packageFeeRate,
-      lockBlocks,
-
-      accounts,
-      ...(customChangeDescriptorWithIndex
-        ? { customChangeDescriptorWithIndex }
-        : {}),
-      utxosData: pickedVaultableUtxosData ?? vaultableUtxosData,
-      coinControl,
-      btcFiat
-    });
-  }, [
-    wallet?.lastP2PBackupVaultIndex,
-    netToast,
-    t,
-    packageFeeRate,
-    pickedVaultableUtxosData,
-    vaultableUtxosData,
-    coinControl,
-    vaultedAmount,
-    isMaxVaultedAmount,
-    lockBlocks,
-    onVaultSetUpComplete,
-    coldAddress,
-    accounts,
-    btcFiat,
-    customChangeDescriptorWithIndex
-  ]);
 
   /**
    * Handles fee rate changes with special consideration for max amount
@@ -568,6 +566,7 @@ export default function VaultSetUp({
             }),
             changeOutput: changeOutputForEstimates,
             vaultMode,
+            backupTxVsize,
             packageFeeRate: newPackageFeeRate
           });
 
@@ -596,6 +595,7 @@ export default function VaultSetUp({
       changeOutputForEstimates,
       MAX_TRIGGER_FEERATE,
       vaultMode,
+      backupTxVsize,
       setUserSelectedPackageFeeRate
     ]
   );
@@ -612,7 +612,7 @@ export default function VaultSetUp({
   // The slider shows the package fee for the vault tx plus the on-chain
   // backup tx. The Unfreeze Reserve is displayed separately because it is set
   // aside, not spent.
-  let packageFee = null;
+  let packageFee: number | null = null;
   if (vaultedAmount !== null && packageFeeRate !== null) {
     if (isMaxVaultedAmount && maxVaultAtSelectedPackageFeeRate) {
       packageFee = maxVaultAtSelectedPackageFeeRate.packageFee;
@@ -629,6 +629,7 @@ export default function VaultSetUp({
         changeOutput: changeOutputForEstimates,
         packageFeeRate,
         vaultMode,
+        backupTxVsize,
         vaultedAmount: toBigInt(vaultedAmount),
         shiftFeesToBackupTx: true,
         ...(triggerReserveValue > BigInt(0)
@@ -648,6 +649,89 @@ export default function VaultSetUp({
     }
   }
 
+  // The shared FeeInput gets its bounds from confirmation estimates. When
+  // those bounds don't fit vault setup, use an explicit range instead.
+  const formatPackageFee = (feeRate: number) => {
+    if (Object.keys(feeEstimates).length)
+      return formatFeeRate(
+        {
+          fee: packageFee ?? undefined,
+          feeRate,
+          btcFiat,
+          subUnit: settings.SUB_UNIT,
+          locale,
+          currency,
+          feeEstimates
+        },
+        t
+      );
+
+    const notice = t('feeRate.noConfirmationEstimate');
+    return packageFee === null
+      ? notice
+      : `${t('feeRate.fee', { amount: formatAmount(packageFee) })}\n${notice}`;
+  };
+
+  const handleOK = useCallback(() => {
+    if (
+      packageFeeRate === null ||
+      vaultedAmount === null ||
+      lockBlocks === null ||
+      coldAddress === null
+    )
+      throw new Error('Cannot process Vault');
+
+    // Avoid opening CREATE_VAULT only to pop it during its push transition.
+    if (!isHardwareWallet && wallet?.lastP2PBackupVaultIndex === undefined) {
+      netToast(false, t('createVault.backupScanPending'));
+      return;
+    }
+
+    onVaultSetUpComplete({
+      vaultedAmount: isMaxVaultedAmount ? 'MAX_FUNDS' : vaultedAmount,
+      coldAddress,
+      packageFeeRate,
+      backupTxVsize,
+      lockBlocks,
+      accounts,
+      ...(customChangeDescriptorWithIndex
+        ? { customChangeDescriptorWithIndex }
+        : {}),
+      utxosData: pickedVaultableUtxosData ?? vaultableUtxosData,
+      coinControl,
+      btcFiat,
+      ...(packageFee !== null
+        ? {
+            fundingQuote: {
+              vaultedAmount,
+              packageFee,
+              triggerReserveValue: toNumber(triggerReserveValue)
+            }
+          }
+        : {})
+    });
+  }, [
+    packageFeeRate,
+    backupTxVsize,
+    vaultedAmount,
+    lockBlocks,
+    coldAddress,
+    isHardwareWallet,
+    wallet?.lastP2PBackupVaultIndex,
+    netToast,
+    t,
+    onVaultSetUpComplete,
+    isMaxVaultedAmount,
+    accounts,
+    customChangeDescriptorWithIndex,
+    pickedVaultableUtxosData,
+    vaultableUtxosData,
+    coinControl,
+    btcFiat,
+    packageFee,
+    triggerReserveValue
+  ]);
+
   const prefilledAddressHelpIcon = useMemo<IconType>(
     () => ({ family: 'FontAwesome6', name: 'shield-halved' }),
     []
@@ -657,6 +741,7 @@ export default function VaultSetUp({
     vaultedAmount !== null &&
     lockBlocks !== null &&
     packageFeeRate !== null &&
+    (!isHardwareWallet || packageFee !== null) &&
     coldAddress !== null;
 
   return (
@@ -665,6 +750,11 @@ export default function VaultSetUp({
       keyboardShouldPersistTaps="handled"
       contentContainerClassName="items-center pt-5 px-4"
     >
+      {isHardwareWallet && (
+        <Text className="w-full max-w-screen-sm mb-4 text-sm text-slate-600">
+          {t('hardwareWallet.vaultPreviewNotice')}
+        </Text>
+      )}
       {walletChanged ? (
         <View className="w-full max-w-screen-sm mx-4" style={containerStyle}>
           <View className="mb-8">
@@ -731,7 +821,7 @@ export default function VaultSetUp({
           </View>
           <View className="self-center flex-row items-center gap-4">
             <Button onPress={navigation.goBack}>{t('goBack')}</Button>
-            {!isBlockedByPendingUtxos ? (
+            {!isHardwareWallet && !isBlockedByPendingUtxos ? (
               <Button mode="secondary" onPress={handleAddFunds}>
                 {t('wallet.vault.funding.addButton')}
               </Button>
@@ -762,7 +852,7 @@ export default function VaultSetUp({
                 btcFiat={btcFiat}
                 isMaxAmount={isMaxVaultedAmount}
                 label={t('vaultSetup.amountLabel')}
-                allowAdvancedOptions
+                allowAdvancedOptions={!isHardwareWallet}
                 advancedOptionsActive={advancedOptionsActive}
                 onAdvancedOptionsPress={handleOpenAdvancedOptions}
                 initialValue={maxVaultedAmount}
@@ -791,13 +881,15 @@ export default function VaultSetUp({
                 >
                   {t('vaultSetup.amountLabel')}
                 </Text>
-                <AdvancedTransactionOptionsButton
-                  active={advancedOptionsActive}
-                  onPress={handleOpenAdvancedOptions}
-                />
+                {!isHardwareWallet && (
+                  <AdvancedTransactionOptionsButton
+                    active={advancedOptionsActive}
+                    onPress={handleOpenAdvancedOptions}
+                  />
+                )}
               </View>
               <Text className="text-base m-auto self-center text-red-500">
-                {selectedTargetPackageFeeRate === null
+                {packageFeeRate === null
                   ? t('vaultSetup.invalidFeeRate')
                   : selectedFeeNeedsConfirmation
                     ? t('wallet.vault.funding.wait')
@@ -808,7 +900,8 @@ export default function VaultSetUp({
                         })
                       : t('vaultSetup.lowerFeeRate')}
               </Text>
-              {selectedTargetPackageFeeRate !== null &&
+              {!isHardwareWallet &&
+              packageFeeRate !== null &&
               !canBuildAtSelectedFeeAssumingAutoCoinSelection &&
               !selectedFeeNeedsConfirmation ? (
                 <View className="items-center mt-4">
@@ -860,20 +953,36 @@ export default function VaultSetUp({
             </View>
           ) : null}
           <View className="mb-8" />
-          <FeeInput
-            btcFiat={btcFiat}
-            feeEstimates={feeEstimates}
-            initialValue={initialPackageFeeRate}
-            fee={packageFee}
-            isOptimal={
-              packageFee !== null &&
-              selectedTargetPackageFeeRate === pickedInitialPackageFeeRate &&
-              packageFeeRate === pickedInitialPackageFeeRate
-            }
-            label={t('vaultSetup.confirmationSpeedLabel')}
-            min={minimumPackageFeeRate}
-            onValueChange={handlePackageFeeRateChange}
-          />
+          {usesEstimatedLimit ? (
+            <FeeInput
+              btcFiat={btcFiat}
+              feeEstimates={feeEstimates}
+              initialValue={initialPackageFeeRate}
+              fee={packageFee}
+              isOptimal={
+                !isHardwareWallet &&
+                packageFee !== null &&
+                selectedTargetPackageFeeRate === pickedInitialPackageFeeRate &&
+                packageFeeRate === pickedInitialPackageFeeRate
+              }
+              label={t('vaultSetup.confirmationSpeedLabel')}
+              min={minimumPackageFeeRate}
+              onValueChange={handlePackageFeeRateChange}
+            />
+          ) : (
+            <CardEditableSlider
+              key={`${minimumPackageFeeRate}-${maxFeeRate}`}
+              locale={locale}
+              label={t('vaultSetup.packageFeeRate')}
+              minimumValue={minimumPackageFeeRate}
+              maximumValue={maxFeeRate}
+              initialValue={initialPackageFeeRate}
+              onValueChange={handlePackageFeeRateChange}
+              step={VAULT_PACKAGE_FEE_RATE_STEP}
+              formatValue={formatPackageFee}
+              unit="sats/vB"
+            />
+          )}
           <View className="self-center flex-row justify-center items-center mt-5 gap-5">
             <Button onPress={navigation.goBack}>{t('cancelButton')}</Button>
             <Button disabled={!allFieldsValid} onPress={handleOK}>
@@ -887,19 +996,21 @@ export default function VaultSetUp({
                 : t('vaultSetup.coldAddressMissing')}
             </Text>
           )}
-          <AdvancedTransactionOptionsModal
-            isVisible={isAdvancedOptionsVisible}
-            utxosAvailability={vaultCoinControlUtxosAvailability}
-            pickedUtxosData={pickedVaultableUtxosData}
-            btcFiat={btcFiat}
-            changeAddressSelection={customChangeAddressSelection}
-            initialChangeAccount={getPreferredAccount()}
-            onClose={handleCloseAdvancedOptions}
-            onClearCoinSelection={handleClearCoinSelection}
-            onClearChangeAddress={handleClearChangeAddress}
-            onConfirmChangeAddress={handleConfirmChangeAddress}
-            onConfirmCoinSelection={handleConfirmCoinSelection}
-          />
+          {!isHardwareWallet && (
+            <AdvancedTransactionOptionsModal
+              isVisible={isAdvancedOptionsVisible}
+              utxosAvailability={vaultCoinControlUtxosAvailability}
+              pickedUtxosData={pickedVaultableUtxosData}
+              btcFiat={btcFiat}
+              changeAddressSelection={customChangeAddressSelection}
+              initialChangeAccount={getPreferredAccount()}
+              onClose={handleCloseAdvancedOptions}
+              onClearCoinSelection={handleClearCoinSelection}
+              onClearChangeAddress={handleClearChangeAddress}
+              onConfirmChangeAddress={handleConfirmChangeAddress}
+              onConfirmCoinSelection={handleConfirmCoinSelection}
+            />
+          )}
         </View>
       )}
     </KeyboardAwareScrollView>

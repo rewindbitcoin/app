@@ -70,11 +70,32 @@ export default function CreateVaultScreen({
 }: {
   vaultSettings: VaultSettings | undefined;
 }) {
+  const { signers, networkId } = useWallet();
+  const signer = signers?.[0];
+  if (signer && signer.type !== 'SOFTWARE') {
+    if (__DEV__ && networkId === 'REGTEST' && vaultSettings?.fundingQuote) {
+      const HardwareVaultReview = require('../components/HardwareVaultReview')
+        .default as typeof import('../components/HardwareVaultReview').default;
+      return (
+        <HardwareVaultReview signer={signer} vaultSettings={vaultSettings} />
+      );
+    }
+    throw new Error('Vault creation is unavailable for this signer');
+  }
+  return <SoftwareCreateVaultScreen vaultSettings={vaultSettings} />;
+}
+
+function SoftwareCreateVaultScreen({
+  vaultSettings
+}: {
+  vaultSettings: VaultSettings | undefined;
+}) {
   if (!vaultSettings) throw new Error('vaultSettings not set');
   const {
     vaultedAmount,
     coldAddress,
     packageFeeRate,
+    backupTxVsize,
     lockBlocks,
 
     utxosData,
@@ -403,6 +424,7 @@ export default function CreateVaultScreen({
           vaultedAmount === 'MAX_FUNDS' ? 'MAX_FUNDS' : toBigInt(vaultedAmount),
         unvaultKeyExpression,
         packageFeeRate,
+        backupTxVsize,
         presignedTriggerFeeRate,
         presignedRescueFeeRate: PRESIGNED_RESCUE_FEERATE,
         maxTriggerFeeRate: MAX_TRIGGER_FEERATE,
@@ -460,6 +482,7 @@ export default function CreateVaultScreen({
     vaultedAmount,
     coldAddress,
     packageFeeRate,
+    backupTxVsize,
     getChangeDescriptorWithNextIndex,
     customChangeDescriptorWithIndex,
     getNextOnChainBackupIndex,
