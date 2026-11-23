@@ -50,7 +50,9 @@ import {
   normalizeVaultNameText
 } from '../lib/vaultLabels';
 import { transactionFromHex } from '../lib/bitcoin';
+import { networkMapping } from '../lib/network';
 import { ONCHAIN_BACKUP_PRE_BROADCAST_ERROR_PREFIX } from '../lib/backup/onchain';
+import HardwareVaultReview from '../components/HardwareVaultReview';
 
 const SummaryTitle = ({
   title,
@@ -74,10 +76,12 @@ export default function CreateVaultScreen({
   const signer = signers?.[0];
   if (signer && signer.type !== 'SOFTWARE') {
     if (__DEV__ && networkId === 'REGTEST' && vaultSettings?.fundingQuote) {
-      const HardwareVaultReview = require('../components/HardwareVaultReview')
-        .default as typeof import('../components/HardwareVaultReview').default;
       return (
-        <HardwareVaultReview signer={signer} vaultSettings={vaultSettings} />
+        <HardwareVaultReview
+          signer={signer}
+          network={networkMapping[networkId]}
+          vaultSettings={vaultSettings}
+        />
       );
     }
     throw new Error('Vault creation is unavailable for this signer');

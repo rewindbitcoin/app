@@ -10,9 +10,11 @@ import {
 import { Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { v4 as uuid } from 'uuid';
+import { networks } from 'bitcoinjs-lib';
 import { Button } from '../../common/ui';
 import { useWallet } from '../hooks/useWallet';
-import { readSpeculosAccount } from '../lib/hww/speculosLedger';
+import { readLedgerAccount } from '../lib/hww/ledger';
+import SpeculosTransport from '../lib/hww/SpeculosTransport';
 import { defaultSettings } from '../lib/settings';
 import type { Wallet } from '../lib/wallets';
 import type { NavigationPropsByScreenId, RootStackParamList } from '../screens';
@@ -27,13 +29,16 @@ export default function SpeculosWalletSetup() {
   );
   const [error, setError] = useState('');
   const [publicSigner, setPublicSigner] =
-    useState<Awaited<ReturnType<typeof readSpeculosAccount>>>();
+    useState<Awaited<ReturnType<typeof readLedgerAccount>>>();
 
   const connect = async () => {
     setStatus('connecting');
     setError('');
     try {
-      const signer = await readSpeculosAccount();
+      const signer = await readLedgerAccount({
+        transport: { default: SpeculosTransport },
+        network: networks.regtest
+      });
       if (navigation.isFocused()) setPublicSigner(signer);
     } catch (error) {
       if (navigation.isFocused())

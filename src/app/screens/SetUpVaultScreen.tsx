@@ -86,6 +86,7 @@ import {
 const HARDWARE_BACKUP_ESTIMATED_VSIZE = Math.max(
   ...getOpReturnBackupTxVbytes([80, 80, 80, 60])
 );
+const EMPTY_FEE_ESTIMATES: FeeEstimates = {};
 
 export default function VaultSetUp({
   onVaultSetUpComplete
@@ -117,8 +118,10 @@ export default function VaultSetUp({
 
   //Cache to avoid flickering in the Sliders
   const btcFiat = useFirstDefinedValue<number>(btcFiatRealTime);
-  const liveFeeEstimates =
-    useFirstDefinedValue<FeeEstimates>(feeEstimatesRealTime);
+  const liveFeeEstimates = useFirstDefinedValue<FeeEstimates>(
+    feeEstimatesRealTime ??
+      (networkId === 'REGTEST' ? EMPTY_FEE_ESTIMATES : undefined)
+  );
   const signer = signers?.[0];
   const isHardwareWallet = signer !== undefined && signer.type !== 'SOFTWARE';
   const hardwareAccount = isHardwareWallet ? signer.account : undefined;
@@ -372,11 +375,27 @@ export default function VaultSetUp({
     maxVaultAtMinimumPackageFeeRate !== undefined &&
     maxVaultAtMinimumPackageFeeRate.vaultedAmount >=
       minimumVaultSetup.vaultedAmount;
+  const canBuildAtMinimumFeeAssumingAutoCoinSelection =
+    vaultSetupRangeAssumingAutoCoinSelection.maxVaultAtMinimumPackageFeeRate !==
+      undefined &&
+    vaultSetupRangeAssumingAutoCoinSelection.maxVaultAtMinimumPackageFeeRate
+      .vaultedAmount >=
+      vaultSetupRangeAssumingAutoCoinSelection.minimumVaultSetup.vaultedAmount;
   // Derive the slider bounds from the package that coin selection can build,
-  // not just from the node's fee estimates.
+  // not just from the node's fee estimates. When manual coin-control picks are
+  // insufficient, keep the automatic buildable floor so the slider range does
+  // not collapse and invalidate the user's selected fee rate.
+  const fallbackMinimumPackageFeeRate =
+    canBuildAtMinimumFeeAssumingAutoCoinSelection &&
+    vaultSetupRangeAssumingAutoCoinSelection.maxVaultAtMinimumPackageFeeRate
+      ? vaultSetupRangeAssumingAutoCoinSelection.maxVaultAtMinimumPackageFeeRate
+          .packageFeeRate
+      : 0;
   const minimumPackageFeeRate = Math.max(
     minimumTargetPackageFeeRate,
-    isVaultPossible ? maxVaultAtMinimumPackageFeeRate.packageFeeRate : 0
+    isVaultPossible
+      ? maxVaultAtMinimumPackageFeeRate.packageFeeRate
+      : fallbackMinimumPackageFeeRate
   );
   const { max: maxFeeRate, usesEstimatedLimit } = getVaultPackageFeeRateLimit(
     feeEstimates,
@@ -402,12 +421,6 @@ export default function VaultSetUp({
     packageFeeRate !== null &&
     maxVaultedAmount !== null &&
     maxVaultedAmount >= minimumVaultSetup.vaultedAmount;
-  const canBuildAtMinimumFeeAssumingAutoCoinSelection =
-    vaultSetupRangeAssumingAutoCoinSelection.maxVaultAtMinimumPackageFeeRate !==
-      undefined &&
-    vaultSetupRangeAssumingAutoCoinSelection.maxVaultAtMinimumPackageFeeRate
-      .vaultedAmount >=
-      vaultSetupRangeAssumingAutoCoinSelection.minimumVaultSetup.vaultedAmount;
   const canBuildAtSelectedFeeAssumingAutoCoinSelection =
     packageFeeRate !== null &&
     vaultSetupRangeAssumingAutoCoinSelection.maxVaultAtSelectedPackageFeeRate !==

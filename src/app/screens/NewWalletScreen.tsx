@@ -98,8 +98,7 @@ import { useWallet } from '../hooks/useWallet';
 // Keep the emulator transport out of production bundles.
 const SpeculosWalletSetup =
   __DEV__ && (Platform.OS === 'android' || (Platform.OS === 'ios' && !isDevice))
-    ? (require('../components/SpeculosWalletSetup')
-        .default as typeof import('../components/SpeculosWalletSetup').default)
+    ? React.lazy(() => import('../components/SpeculosWalletSetup'))
     : null;
 
 export default function NewWalletScreen() {
@@ -107,7 +106,12 @@ export default function NewWalletScreen() {
   const [kind, setKind] = useState<'software' | 'speculos'>();
   if (!SpeculosWalletSetup || kind === 'software')
     return <SoftwareWalletSetup />;
-  if (kind === 'speculos') return <SpeculosWalletSetup />;
+  if (kind === 'speculos')
+    return (
+      <React.Suspense fallback={null}>
+        <SpeculosWalletSetup />
+      </React.Suspense>
+    );
   return (
     <View className="flex-1 justify-center self-center w-full max-w-screen-sm px-6 gap-4">
       <Text className="text-xl font-semibold">

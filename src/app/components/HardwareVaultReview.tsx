@@ -1,9 +1,13 @@
 // Copyright (C) 2026 Jose-Luis Landabaso - https://rewindbitcoin.com
 // Licensed under the GNU GPL v3 or later. See the LICENSE file for details.
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import type { Network } from 'bitcoinjs-lib';
 import { Alert, Text, View } from 'react-native';
-import { UNSTABLE_usePreventRemove as usePreventRemove } from '@react-navigation/native';
+import {
+  UNSTABLE_usePreventRemove as usePreventRemove,
+  useNavigation
+} from '@react-navigation/native';
 import { useTranslation } from 'react-i18next';
 import { Button, KeyboardAwareScrollView } from '../../common/ui';
 import { useSettings } from '../hooks/useSettings';
@@ -11,19 +15,30 @@ import { useLocalization } from '../hooks/useLocalization';
 import { formatBtc } from '../lib/btcRates';
 import { formatBlocks } from '../lib/format';
 import { approveVaultPolicy } from '../lib/hww/vaultPolicy';
+import type { NavigationPropsByScreenId } from '../screens';
 import type { HardwareSigner } from '../lib/wallets';
 import type { VaultSettings } from '../lib/vaults';
 
 export default function HardwareVaultReview({
   signer,
+  network,
   vaultSettings
 }: {
   signer: HardwareSigner;
+  network: Network;
   vaultSettings: VaultSettings;
 }) {
   const { t } = useTranslation();
   const { locale, currency } = useLocalization();
   const { settings } = useSettings();
+  const navigation = useNavigation<NavigationPropsByScreenId['CREATE_VAULT']>();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [step, setStep] = useState<
     'idle' | 'connect' | 'readPolicyKey' | 'register' | 'ready'
   >('idle');
@@ -36,22 +51,40 @@ export default function HardwareVaultReview({
       t('hardwareWallet.policyPendingMessage')
     )
   );
+  useEffect(() => {
+    navigation.setOptions({
+      gestureEnabled: !busy,
+      headerBackButtonMenuEnabled: !busy
+    });
+    return () => {
+      navigation.setOptions({
+        gestureEnabled: true,
+        headerBackButtonMenuEnabled: true
+      });
+    };
+  }, [busy, navigation]);
   const fundingQuote = vaultSettings.fundingQuote;
   if (!fundingQuote || !settings)
     throw new Error('Vault funding quote not set');
 
   const confirm = async () => {
+    if (busy) return;
     setError('');
     setStep('connect');
     try {
       const approved = await approveVaultPolicy({
         signer,
+        network,
         lockBlocks: vaultSettings.lockBlocks,
-        onStep: setStep
+        onStep: nextStep => {
+          if (mountedRef.current) setStep(nextStep);
+        }
       });
+      if (!mountedRef.current) return;
       setStep(approved ? 'ready' : 'idle');
       if (!approved) setError(t('hardwareWallet.policyDeclined'));
     } catch (error) {
+      if (!mountedRef.current) return;
       setError(error instanceof Error ? error.message : String(error));
       setStep('idle');
     }

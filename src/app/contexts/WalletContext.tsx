@@ -2788,7 +2788,7 @@ const WalletProviderRaw = ({
           // Toast / permanentErrorMessage by the async function itself.
         });
         //Toasts a warning error on failure but does not stop the sync
-        if (signer.type === 'SOFTWARE' && !isFeeEstimatesSynchdRef.current)
+        if (!isFeeEstimatesSynchdRef.current)
           await updateFeeEstimates({ whenToastErrors });
         if (activeWallet.walletId !== walletIdRef.current) {
           //do this after each await
