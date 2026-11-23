@@ -1,7 +1,10 @@
 //@ts-expect-error: Could not find a declaration file for module 'pushdata-bitcoin'
 import { encodingLength as pushdataEncodingLength } from 'pushdata-bitcoin';
 import { encodingLength } from 'varuint-bitcoin';
-import { ONCHAIN_BACKUP_PAYLOAD_BYTE_OPTIONS } from './backup/onchainFormat';
+import {
+  getBackupPayloadChunkSizes,
+  ONCHAIN_BACKUP_PAYLOAD_BYTE_OPTIONS
+} from './backup/onchainFormat';
 import {
   EMERGENCY_OUTPUT_TYPES,
   type EmergencyOutputType
@@ -85,12 +88,19 @@ export const getOpReturnBackupTxVbytes = (payloadChunks: readonly number[]) => {
   );
 };
 
-export const OP_RETURN_BACKUP_TX_VBYTES = uniqueSorted(
-  ONCHAIN_BACKUP_PAYLOAD_BYTE_OPTIONS.flatMap(bytes =>
-    getOpReturnBackupTxVbytes([bytes])
-  )
-);
+export const getOnChainBackupTxVbytes = (maxOpReturnDataBytes?: number) =>
+  uniqueSorted(
+    ONCHAIN_BACKUP_PAYLOAD_BYTE_OPTIONS.flatMap(bytes =>
+      getOpReturnBackupTxVbytes(
+        getBackupPayloadChunkSizes(bytes, maxOpReturnDataBytes)
+      )
+    )
+  );
 
-export const MAX_SINGLE_OP_RETURN_BACKUP_TX_VSIZE = Math.max(
-  ...OP_RETURN_BACKUP_TX_VBYTES
-);
+export const getMaxOnChainBackupTxVsize = (maxOpReturnDataBytes?: number) =>
+  Math.max(...getOnChainBackupTxVbytes(maxOpReturnDataBytes));
+
+export const OP_RETURN_BACKUP_TX_VBYTES = getOnChainBackupTxVbytes();
+
+export const MAX_SINGLE_OP_RETURN_BACKUP_TX_VSIZE =
+  getMaxOnChainBackupTxVsize();

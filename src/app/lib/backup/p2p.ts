@@ -13,7 +13,7 @@ import { gunzipSync } from 'fflate';
 import { TextDecoder } from '../../../common/lib/textencoder';
 import { type NetworkId, networkMapping } from '../network';
 import { getSeedDerivedCipherKey } from './shared';
-import { getVaultIdentity } from './vaultIdentity';
+import { getLegacyP2PVaultIdentity } from './vaultIdentity';
 
 const MAX_VAULT_CHECKS = 1000;
 
@@ -38,7 +38,7 @@ export const fetchP2PVaultIds = async ({
   const existingVaults = [];
 
   for (let index = 0; index < MAX_VAULT_CHECKS; index++) {
-    const { vaultId, vaultPath } = getVaultIdentity({
+    const { vaultId, vaultPath } = getLegacyP2PVaultIdentity({
       signer,
       networkId,
       index

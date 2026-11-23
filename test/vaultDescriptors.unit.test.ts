@@ -61,7 +61,10 @@ describe('vaultDescriptors unit tests', () => {
     const hardwareSigner: Signer = {
       masterFingerprint,
       type: 'LEDGER',
-      account: expected.defaultAccount
+      account: expected.defaultAccount,
+      reserveKeyRoot: `[${masterFingerprint}/84'/1'/1073']tpubDummyReserve`,
+      vaultPolicyKeyRoot: `[${masterFingerprint}/48'/1'/0'/2']tpubDummyPolicy`,
+      ledgerPolicies: []
     };
     await expect(
       getDefaultAccount({ 0: hardwareSigner }, network)

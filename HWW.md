@@ -377,11 +377,35 @@ Rewind only connects after **Connect Ledger**. It does not scan for HTTP
 devices. The connection has been tested on the Android emulator. Physical
 Android and the iOS Simulator still need a run.
 
-The flow reads the first Native SegWit account without requesting address
-approval and saves its public descriptor without keeping the device session.
-Receiving, sending and vault recovery are not enabled. Balance and history
-use the normal regtest settings. For an isolated regtest backend on a fresh
-emulator profile, set the existing regtest defaults before starting Metro:
+The flow reads the public watch-only profile from the Ledger device:
+
+- BIP84 account 0 (`m/84'/coin_type'/0'`) for normal receive/send (silent).
+- BIP48 P2WSH origin (`m/48'/coin_type'/0'/2'`) for vault Miniscript policies (silent).
+- BIP84 reserve/backup account (`m/84'/coin_type'/1073'`), with `/0/<i>` for
+  per-vault trigger reserves and `/1/<i>` for per-vault on-chain backup outputs,
+  plus a one-time `Rewind Reserve` (`wpkh(@0/**)`) policy registration (required
+  because Ledger's `DefaultWalletPolicy` only accepts account numbers `<= 100`).
+- Public registration receipts (`policyId` + `policyHmac`) are cached on the
+  watch-only `Signer`; the recovery secret path `m/1073'/coin_type'/2'` is never
+  cached or persisted and is exported in memory only during vault creation or
+  fresh-app recovery.
+
+Balance, history, receiving (with on-device address verification), sending
+(including delayed unfrozen vault spends via registered `Rewind Vault`
+Miniscript policy), real v3 vault creation with the unified Rewind2
+XChaCha20-Poly1305 AEAD on-chain backup (`REW\x01`, single `OP_RETURN` for
+software / capable signers at 351 vB worst case, or ordered `<= 80`-byte
+`OP_RETURN` outputs for Ledger at 383 vB worst case), P2A trigger/accelerate
+CPFP (with full `nonWitnessUtxo` for the P2A anchor), rescue (no device
+required for the pre-signed parent), and fresh-app on-chain vault recovery are
+implemented over the transport-agnostic `src/app/lib/hww/ledger.ts` adapter and
+`SpeculosTransport` for regtest development builds. Both software and hardware
+wallets share the exact same Rewind2 derivation paths (`m/48'/c'/0'/2'`,
+`m/84'/c'/1073'`, and `m/1073'/c'/2'`) and encrypted backup format so a seed is
+portable across software and hardware wallets while preserving Rewind1 legacy
+P2P Community Backup recovery (`m/1073'/c'/0'/<i>` and `m/1073'/c'/1'/0`). For
+an isolated regtest backend on a fresh emulator profile, set the existing
+regtest defaults before starting Metro:
 
 ```sh
 REGTEST_HOST_NAME=10.0.2.2 \
@@ -395,32 +419,13 @@ with your fixture ports forwarded via `adb reverse`. Saved settings take
 precedence over these defaults; use a separate test profile rather than
 clearing wallet data.
 
-The Android test loaded the account without an address prompt. With Speculos
-then paused, the app opened the wallet and found a confirmed 0.01234 BTC receipt
-on the isolated regtest chain. The Android production export excluded the
-Speculos onboarding screen and emulator endpoint.
-
-The regtest hardware account also offers **Preview vault setup** in
-development. It uses confirmed coins from the single Native SegWit account,
-automatic change, an adjustable provisional fee and no coin control. The
-review shows the amount, delay, rescue address, reserve, selected fee rate and
-estimated setup and backup fee.
-Vault setup uses the existing fee source for the selected network. When
-regtest only reports the relay floor, vault setup uses an explicit slider
-range based on the buildable package minimum and does not predict a
-confirmation time. The shared fee picker keeps its usual limits.
-The setup and review screens do not select a hardware vendor. Rewind selects
-the device adapter at policy approval; `descriptors` handles registration
-inside the selected session.
-On Android with Speculos, Ledger rejected and then approved the trial
-Miniscript policy on retry. While the device is waiting for a response, Back
-asks the user to approve or reject on the device before leaving. The trial key
-and receipt are not saved. The preview does not sign or broadcast transactions.
-
-The estimate currently budgets a draft 300-byte record in four data outputs
-(426 vB worst case with one P2WPKH input). The estimator also handles a single
-data output. The real backup writer and reader are unchanged until the new
-versioned format is ready.
+Vault setup uses the existing fee source for the selected network. When regtest
+only reports the relay floor, vault setup uses an explicit slider range based
+on the buildable package minimum and does not predict a confirmation time. The
+setup and review screens remain vendor-agnostic and delegate device signing
+through `src/app/lib/hww/hardwareSigner.ts`. While the device is waiting for a
+response during vault creation, Back asks the user to approve or reject on the
+device before leaving.
 
 HWW mode can simplify Advanced to one active account, compatible inputs and
 automatic same-policy change. Mixed-account transactions are out of scope, not

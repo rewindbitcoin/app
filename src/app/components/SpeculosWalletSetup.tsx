@@ -13,7 +13,10 @@ import { v4 as uuid } from 'uuid';
 import { networks } from 'bitcoinjs-lib';
 import { Button } from '../../common/ui';
 import { useWallet } from '../hooks/useWallet';
-import { readLedgerAccount } from '../lib/hww/ledger';
+import {
+  isLedgerUserRejection,
+  readLedgerWalletProfile
+} from '../lib/hww/ledger';
 import SpeculosTransport from '../lib/hww/SpeculosTransport';
 import { defaultSettings } from '../lib/settings';
 import type { Wallet } from '../lib/wallets';
@@ -24,25 +27,37 @@ export default function SpeculosWalletSetup() {
   const { onWallet } = useWallet();
   const { params } = useRoute<RouteProp<RootStackParamList, 'NEW_WALLET'>>();
   const navigation = useNavigation<NavigationPropsByScreenId['NEW_WALLET']>();
-  const [status, setStatus] = useState<'idle' | 'connecting' | 'saving'>(
-    'idle'
-  );
+  const [status, setStatus] = useState<
+    'idle' | 'connect' | 'reserveKey' | 'reservePolicy' | 'saving'
+  >('idle');
   const [error, setError] = useState('');
   const [publicSigner, setPublicSigner] =
-    useState<Awaited<ReturnType<typeof readLedgerAccount>>>();
+    useState<Awaited<ReturnType<typeof readLedgerWalletProfile>>>();
+
+  const busy = status !== 'idle';
 
   const connect = async () => {
-    setStatus('connecting');
+    setStatus('connect');
     setError('');
     try {
-      const signer = await readLedgerAccount({
+      const signer = await readLedgerWalletProfile({
         transport: { default: SpeculosTransport },
-        network: networks.regtest
+        network: networks.regtest,
+        onStep: step => {
+          if (navigation.isFocused()) setStatus(step);
+        }
       });
       if (navigation.isFocused()) setPublicSigner(signer);
-    } catch (error) {
-      if (navigation.isFocused())
-        setError(error instanceof Error ? error.message : String(error));
+    } catch (err) {
+      if (navigation.isFocused()) {
+        setError(
+          isLedgerUserRejection(err)
+            ? t('hardwareWallet.policyDeclined')
+            : err instanceof Error
+              ? err.message
+              : String(err)
+        );
+      }
     } finally {
       if (navigation.isFocused()) setStatus('idle');
     }
@@ -72,13 +87,22 @@ export default function SpeculosWalletSetup() {
       });
       if (navigation.isFocused())
         navigation.replace('WALLET_HOME', { walletId });
-    } catch (error) {
+    } catch (err) {
       if (navigation.isFocused())
-        setError(error instanceof Error ? error.message : String(error));
+        setError(err instanceof Error ? err.message : String(err));
     } finally {
       if (navigation.isFocused()) setStatus('idle');
     }
   };
+
+  const statusHint =
+    status === 'connect'
+      ? t('hardwareWallet.connectSigner')
+      : status === 'reserveKey'
+        ? t('hardwareWallet.approveReserveKey')
+        : status === 'reservePolicy'
+          ? t('hardwareWallet.approveReservePolicy')
+          : null;
 
   return (
     <View className="flex-1 justify-center self-center w-full max-w-screen-sm px-6 gap-4">
@@ -88,6 +112,9 @@ export default function SpeculosWalletSetup() {
       <Text className="text-base text-slate-600">
         {t('hardwareWallet.setupDescription')}
       </Text>
+      {statusHint && (
+        <Text className="text-sm text-primary font-medium">{statusHint}</Text>
+      )}
       {publicSigner ? (
         <>
           <Text className="text-base font-semibold">
@@ -96,6 +123,7 @@ export default function SpeculosWalletSetup() {
           <Button
             testID="open-hardware-wallet"
             loading={status === 'saving'}
+            disabled={busy}
             onPress={openWallet}
           >
             {t('hardwareWallet.openWallet')}
@@ -104,7 +132,8 @@ export default function SpeculosWalletSetup() {
       ) : (
         <Button
           testID="connect-hardware-wallet"
-          loading={status === 'connecting'}
+          loading={busy}
+          disabled={busy}
           onPress={connect}
         >
           {t('hardwareWallet.connect')}

@@ -33,7 +33,8 @@ import {
   TabBar,
   Button,
   ActivityIndicator,
-  Modal
+  Modal,
+  useToast
 } from '../../common/ui';
 import { useTranslation } from 'react-i18next';
 import { Ionicons } from '@expo/vector-icons';
@@ -60,6 +61,7 @@ import { lighten } from 'polished';
 import { useFaucet } from '../hooks/useFaucet';
 import { useWallet } from '../hooks/useWallet';
 import { walletTitle } from '../lib/wallets';
+import { isHardwareUserRejection } from '../lib/hww/hardwareSigner';
 import { useSecureStorageInfo } from '../../common/contexts/SecureStorageInfoContext';
 import { useNetStatus } from '../hooks/useNetStatus';
 
@@ -134,14 +136,48 @@ const WalletHomeScreen = () => {
     watchtowerAPI,
     setVaultNotificationAcknowledged,
     syncWatchtowerRegistration,
+    recoverHardwareVaults,
     pushToken,
     setPushToken
   } = useWallet();
+  const toast = useToast();
   const signer = signers?.[0];
   const isHardwareWallet = signer !== undefined && signer.type !== 'SOFTWARE';
-  const tabs = isHardwareWallet
-    ? [t('wallet.historyTab')]
-    : [t('wallet.vaultTab'), t('wallet.historyTab')];
+  const [hardwareRecoveryStep, setHardwareRecoveryStep] = useState<
+    'idle' | 'connect' | 'recoverySecret' | 'scanning'
+  >('idle');
+  const tabs = [t('wallet.vaultTab'), t('wallet.historyTab')];
+
+  const handleRecoverHardwareVaults = useCallback(async () => {
+    if (hardwareRecoveryStep !== 'idle') return;
+    setHardwareRecoveryStep('connect');
+    try {
+      const { recoveredCount, addedCount } = await recoverHardwareVaults({
+        onStep: step => setHardwareRecoveryStep(step)
+      });
+      toast.show(
+        addedCount > 0
+          ? t('hardwareWallet.recoverVaultsSuccess', { count: addedCount })
+          : recoveredCount > 0
+            ? t('hardwareWallet.recoverVaultsAlreadySynced', {
+                count: recoveredCount
+              })
+            : t('hardwareWallet.recoverVaultsNone'),
+        { type: addedCount > 0 ? 'success' : 'normal', duration: 4000 }
+      );
+    } catch (err) {
+      toast.show(
+        isHardwareUserRejection(err)
+          ? t('hardwareWallet.policyDeclined')
+          : err instanceof Error
+            ? err.message
+            : String(err),
+        { type: 'warning', duration: 4000 }
+      );
+    } finally {
+      setHardwareRecoveryStep('idle');
+    }
+  }, [hardwareRecoveryStep, recoverHardwareVaults, t, toast]);
   const [temporaryRescueVaults, setTemporaryRescueVaults] = useState<
     Set<string>
   >(() => new Set());
@@ -562,7 +598,7 @@ const WalletHomeScreen = () => {
         //isMounted prevents a rerendering error in iOS where some times
         //the absolute-positioned buttons were not showing in the correct
         //position. For some reason isMounted takes quite a bit to be true...
-        isMounted && signer?.type === 'SOFTWARE' && (
+        isMounted && signer !== undefined && (
           <WalletButtons
             handleReceive={
               discoveryReady && accounts && Object.keys(accounts).length
@@ -571,7 +607,7 @@ const WalletHomeScreen = () => {
             }
             handleSend={
               discoveryReady &&
-              feeEstimates &&
+              (feeEstimates !== undefined || wallet.networkId === 'REGTEST') &&
               explorerReachable &&
               utxosData?.length &&
               historyData &&
@@ -581,7 +617,7 @@ const WalletHomeScreen = () => {
             }
             handleFreeze={
               discoveryReady &&
-              feeEstimates &&
+              (feeEstimates !== undefined || wallet.networkId === 'REGTEST') &&
               explorerReachable &&
               utxosData?.length &&
               historyData &&
@@ -638,29 +674,6 @@ const WalletHomeScreen = () => {
             btcFiat={btcFiat}
             faucetPending={faucetPending}
           />
-          {isHardwareWallet && (
-            <View className="px-4 py-3 gap-3 max-w-screen-sm self-center w-full">
-              <Text className="text-sm text-slate-600">
-                {t('hardwareWallet.readOnly')}
-              </Text>
-              {__DEV__ &&
-                wallet.networkId === 'REGTEST' &&
-                discoveryReady &&
-                accounts &&
-                accounts[signer.account] &&
-                Object.keys(accounts).length === 1 &&
-                utxosData &&
-                historyData &&
-                vaultsStatuses && (
-                  <Button
-                    testID="preview-hardware-vault"
-                    onPress={handleFreeze}
-                  >
-                    {t('hardwareWallet.previewVault')}
-                  </Button>
-                )}
-            </View>
-          )}
         </View>
 
         <View className="bg-white border-b border-b-slate-300 w-full">
@@ -673,46 +686,68 @@ const WalletHomeScreen = () => {
           </View>
         </View>
 
-        {!isHardwareWallet && (
-          <View
-            className={`p-4 max-w-screen-sm w-full self-center ${activeTabIndex === 0 ? '' : 'hidden'}`}
-            //The added margin is to let it scroll over the Receive - Send - Freeze buttons.
-          >
-            <View
-              style={{
-                marginBottom: walletButtonsHeight + insets.bottom + 8 * 4
-              }}
-            >
-              {vaults && vaultsStatuses ? (
-                <Vaults
-                  onTemporaryRescueWalletChange={onTemporaryRescueWalletChange}
-                  syncWatchtowerRegistration={syncWatchtowerRegistration}
-                  watchtowerAPI={watchtowerAPI}
-                  setVaultNotificationAcknowledged={
-                    setVaultNotificationAcknowledged
-                  }
-                  syncingBlockchain={syncingBlockchain}
-                  blockExplorerURL={blockExplorerURL}
-                  updateVaultStatus={updateVaultStatus}
-                  pushTx={pushTx}
-                  vaults={vaults}
-                  vaultsStatuses={vaultsStatuses}
-                  btcFiat={btcFiat}
-                  tipStatus={tipStatus}
-                  pushToken={pushToken}
-                  setPushToken={setPushToken}
-                />
-              ) : (
-                //FIXME: Here center a bit more and use the natove one or requestAnimatedFrame x 2
-                <View className="flex-col items-center self-center my-4 max-w-80">
-                  <ActivityIndicator size="large" />
-                </View>
-              )}
-            </View>
-          </View>
-        )}
         <View
-          className={`p-4 max-w-screen-sm w-full self-center ${isHardwareWallet || activeTabIndex === 1 ? '' : 'hidden'}`}
+          className={`p-4 max-w-screen-sm w-full self-center ${activeTabIndex === 0 ? '' : 'hidden'}`}
+          //The added margin is to let it scroll over the Receive - Send - Freeze buttons.
+        >
+          <View
+            style={{
+              marginBottom: walletButtonsHeight + insets.bottom + 8 * 4
+            }}
+          >
+            {isHardwareWallet && discoveryReady && explorerReachable && (
+              <View className="mb-4 rounded-2xl bg-white px-4 py-3 gap-2 android:elevation ios:shadow web:shadow">
+                <View className="flex-row flex-wrap items-center justify-between gap-2">
+                  <Text className="text-sm text-slate-600 flex-1">
+                    {hardwareRecoveryStep === 'connect'
+                      ? t('hardwareWallet.connectSigner')
+                      : hardwareRecoveryStep === 'recoverySecret'
+                        ? t('hardwareWallet.approveRecoverySecret')
+                        : hardwareRecoveryStep === 'scanning'
+                          ? t('hardwareWallet.scanningVaults')
+                          : t('hardwareWallet.recoverVaultsHint')}
+                  </Text>
+                  <Button
+                    testID="recover-hardware-vaults"
+                    mode="secondary"
+                    loading={hardwareRecoveryStep !== 'idle'}
+                    disabled={hardwareRecoveryStep !== 'idle'}
+                    onPress={handleRecoverHardwareVaults}
+                  >
+                    {t('hardwareWallet.recoverVaultsButton')}
+                  </Button>
+                </View>
+              </View>
+            )}
+            {vaults && vaultsStatuses ? (
+              <Vaults
+                onTemporaryRescueWalletChange={onTemporaryRescueWalletChange}
+                syncWatchtowerRegistration={syncWatchtowerRegistration}
+                watchtowerAPI={watchtowerAPI}
+                setVaultNotificationAcknowledged={
+                  setVaultNotificationAcknowledged
+                }
+                syncingBlockchain={syncingBlockchain}
+                blockExplorerURL={blockExplorerURL}
+                updateVaultStatus={updateVaultStatus}
+                pushTx={pushTx}
+                vaults={vaults}
+                vaultsStatuses={vaultsStatuses}
+                btcFiat={btcFiat}
+                tipStatus={tipStatus}
+                pushToken={pushToken}
+                setPushToken={setPushToken}
+              />
+            ) : (
+              //FIXME: Here center a bit more and use the natove one or requestAnimatedFrame x 2
+              <View className="flex-col items-center self-center my-4 max-w-80">
+                <ActivityIndicator size="large" />
+              </View>
+            )}
+          </View>
+        </View>
+        <View
+          className={`p-4 max-w-screen-sm w-full self-center ${activeTabIndex === 1 ? '' : 'hidden'}`}
           //The added margin to let it scroll over the Receive - Send - Freeze buttons. Note there is a mb-8 in <WalletButtons>
         >
           {/* marginBottom is applied to the content inside to ensure scroll area covers buttons */}

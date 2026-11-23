@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Jose-Luis Landabaso - https://rewindbitcoin.com
+// Licensed under the GNU GPL v3 or later. See the LICENSE file for details.
+
 import { dustThreshold } from '@bitcoinerlab/coinselect';
 import {
   keyExpressionBIP32,
@@ -15,10 +18,12 @@ import {
   type Network,
   type Transaction as BitcoinTransaction
 } from 'bitcoinjs-lib';
-import { xchacha20 } from '@noble/ciphers/chacha';
+import { xchacha20poly1305 } from '@noble/ciphers/chacha';
 import {
   compare,
   concat,
+  fromHex,
+  fromUtf8,
   readUInt16,
   toHex,
   writeUInt16,
@@ -35,18 +40,27 @@ import {
   transactionFromHex,
   txSpendsOutpoint
 } from '../bitcoin';
-import { getSeedDerivedCipherKey } from './shared';
 import {
+  deriveOnChainBackupKey,
+  deriveSoftwareRecoverySecret,
+  wipeBytes
+} from './recoverySecret';
+import {
+  CHAIN_CODE_BYTES,
   COMPRESSED_PUBLIC_KEY_BYTES,
-  getOnChainBackupEntryBytes,
   getOnChainBackupPayloadBytes,
+  getOnChainBackupPlaintextBytes,
   LOCK_BLOCKS_BYTES,
-  ONCHAIN_BACKUP_ENTRY_VERSION_BYTES,
-  ONCHAIN_BACKUP_ENTRY_VERSION,
+  MASTER_FINGERPRINT_BYTES,
+  ONCHAIN_BACKUP_HEADER_BYTES,
   ONCHAIN_BACKUP_MAGIC,
   ONCHAIN_BACKUP_NONCE_BYTES,
   ONCHAIN_BACKUP_SIGNATURE_BYTES,
-  PUBLIC_KEY_HASH_BYTES
+  ONCHAIN_BACKUP_VAULT_MODE_BYTES,
+  ONCHAIN_BACKUP_VERSION,
+  PARENT_FINGERPRINT_BYTES,
+  PUBLIC_KEY_HASH_BYTES,
+  splitBackupPayload
 } from './onchainFormat';
 import { ensureDescriptorsFactoryInstance } from '../descriptorsFactory';
 import { networkMapping, type NetworkId } from '../network';
@@ -58,7 +72,7 @@ import {
   P2A_OUTPUT_SCRIPT
 } from '../p2aPolicy';
 import { maxBigInt } from '../sats';
-import { OP_RETURN_BACKUP_TX_VBYTES } from '../vaultSizes';
+import { getOpReturnBackupTxVbytes } from '../vaultSizes';
 import {
   getPresignedRescueParentFee,
   getPresignedTriggerParentFee,
@@ -72,8 +86,8 @@ import {
   getMasterNode
 } from '../vaultDescriptors';
 import {
-  getVaultOriginPath,
-  getVaultPath,
+  getTriggerReserveAccountPath,
+  getVaultPolicyOriginPath,
   parseVaultIndex
 } from '../rewindPaths';
 import {
@@ -85,7 +99,11 @@ import {
   getEmergencyOutputTypeId,
   type EmergencyOutputData
 } from '../emergencyOutputs';
-import type { Signer } from '../wallets';
+import {
+  getSignerMaxOpReturnDataBytes,
+  SOFTWARE,
+  type Signer
+} from '../wallets';
 import type { TxHex, Vault, Vaults } from '../vaults';
 import { getVaultIdentity } from './vaultIdentity';
 
@@ -95,17 +113,160 @@ const BACKUP_SIGHASH_TYPE = Transaction.SIGHASH_ALL;
 export const ONCHAIN_BACKUP_PRE_BROADCAST_ERROR_PREFIX =
   'ONCHAIN_BACKUP_PRE_BROADCAST_ERROR:';
 
+const BIP48_P2WSH_DEPTH = 4;
+const BIP48_P2WSH_SCRIPT_TYPE_INDEX = 0x80000002; // 2'
+const BASE58_ALPHABET =
+  '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+
+type OnChainBackupVaultMode = 'P2A_TRUC' | 'P2A_NON_TRUC';
+
 type OnChainBackupEntry = {
+  vaultMode: OnChainBackupVaultMode;
   lockBlocks: number;
-  ephemeralPubKey: Uint8Array;
+  ephemeralMasterFingerprint: Uint8Array;
+  ephemeralOriginParentFingerprint: Uint8Array;
+  ephemeralOriginPubKey: Uint8Array;
+  ephemeralOriginChainCode: Uint8Array;
   emergencyOutput: EmergencyOutputData;
   triggerSignature: Uint8Array;
   rescueSignature: Uint8Array;
 };
 
-type OnChainBackupVaultMode = 'P2A_TRUC' | 'P2A_NON_TRUC';
+const VAULT_MODE_IDS: Record<OnChainBackupVaultMode, number> = {
+  P2A_TRUC: 0,
+  P2A_NON_TRUC: 1
+};
 
-// Backup entry codec.
+const getVaultModeFromId = (id: number): OnChainBackupVaultMode => {
+  if (id === 0) return 'P2A_TRUC';
+  if (id === 1) return 'P2A_NON_TRUC';
+  throw new Error(`Unsupported on-chain backup vault mode id ${id}`);
+};
+
+// Base58Check / BIP32 xpub helpers (zero extra dependencies).
+
+const encodeBase58 = (bytes: Uint8Array): string => {
+  let leadingZeros = 0;
+  while (leadingZeros < bytes.length && bytes[leadingZeros] === 0)
+    leadingZeros++;
+  if (leadingZeros === bytes.length) return '1'.repeat(leadingZeros);
+  const digits = [0];
+  for (let i = leadingZeros; i < bytes.length; i++) {
+    let carry = bytes[i]!;
+    for (let j = 0; j < digits.length; j++) {
+      carry += digits[j]! << 8;
+      digits[j] = carry % 58;
+      carry = Math.floor(carry / 58);
+    }
+    while (carry > 0) {
+      digits.push(carry % 58);
+      carry = Math.floor(carry / 58);
+    }
+  }
+  let out = '1'.repeat(leadingZeros);
+  for (let i = digits.length - 1; i >= 0; i--)
+    out += BASE58_ALPHABET[digits[i]!]!;
+  return out;
+};
+
+const encodeBase58Check = (payload: Uint8Array): string => {
+  const checksum = bitcoinCrypto.hash256(payload).subarray(0, 4);
+  return encodeBase58(concat([payload, checksum]));
+};
+
+/**
+ * Reconstructs the exact BIP32 base58 neutered extended public key at
+ * `m/48'/coin_type'/0'/2'` from the backup fields so reconstructed trigger
+ * descriptors and hardware policy IDs match creation bit-for-bit.
+ */
+const reconstructBip48OriginXpub = ({
+  parentFingerprint,
+  chainCode,
+  pubKey,
+  network
+}: {
+  parentFingerprint: Uint8Array;
+  chainCode: Uint8Array;
+  pubKey: Uint8Array;
+  network: Network;
+}): string => {
+  if (parentFingerprint.length !== PARENT_FINGERPRINT_BYTES)
+    throw new Error('Invalid parent fingerprint length');
+  if (chainCode.length !== CHAIN_CODE_BYTES)
+    throw new Error('Invalid chain code length');
+  if (!script.isCanonicalPubKey(pubKey))
+    throw new Error('Invalid origin public key');
+  const raw = new Uint8Array(78);
+  writeUInt32(raw, 0, network.bip32.public, 'BE');
+  raw[4] = BIP48_P2WSH_DEPTH;
+  raw.set(parentFingerprint, 5);
+  writeUInt32(raw, 9, BIP48_P2WSH_SCRIPT_TYPE_INDEX, 'BE');
+  raw.set(chainCode, 13);
+  raw.set(pubKey, 45);
+  return encodeBase58Check(raw);
+};
+
+const extractEphemeralOriginFromTriggerDescriptor = ({
+  triggerDescriptor,
+  expectedLeafPubKey,
+  network
+}: {
+  triggerDescriptor: string;
+  expectedLeafPubKey: Uint8Array;
+  network: Network;
+}) => {
+  const rescueMatch = triggerDescriptor.match(/pkh\(([^)]+)\)/);
+  const rescueKeyExpression = rescueMatch?.[1];
+  if (!rescueKeyExpression)
+    throw new Error(
+      'Could not find rescue key expression in triggerDescriptor'
+    );
+  const keyParts = rescueKeyExpression.match(
+    /^\[([0-9a-f]{8})(\/[^[\]]+)\]([^/]+)\/0\/0$/i
+  );
+  if (!keyParts?.[1] || !keyParts[2] || !keyParts[3])
+    throw new Error(
+      `Unsupported rescue key expression for backup: ${rescueKeyExpression}`
+    );
+  const masterFingerprintHex = keyParts[1].toLowerCase();
+  const originPath = keyParts[2].replace(/[hH]/g, "'");
+  const expectedOriginPath = getVaultPolicyOriginPath(network);
+  if (originPath !== expectedOriginPath)
+    throw new Error(
+      `Unexpected ephemeral origin path ${originPath} (expected ${expectedOriginPath})`
+    );
+  const xpub = keyParts[3];
+  const { BIP32 } = ensureDescriptorsFactoryInstance();
+  const originNode = BIP32.fromBase58(xpub, network);
+  if (
+    originNode.depth !== BIP48_P2WSH_DEPTH ||
+    originNode.index !== BIP48_P2WSH_SCRIPT_TYPE_INDEX
+  )
+    throw new Error('Unexpected ephemeral BIP32 origin metadata');
+  const derivedLeaf = originNode.derive(0).derive(0).publicKey;
+  if (compare(derivedLeaf, expectedLeafPubKey) !== 0)
+    throw new Error(
+      'Ephemeral origin xpub does not match presigned trigger public key'
+    );
+  const parentFingerprint = new Uint8Array(PARENT_FINGERPRINT_BYTES);
+  writeUInt32(parentFingerprint, 0, originNode.parentFingerprint, 'BE');
+  const rebuiltXpub = reconstructBip48OriginXpub({
+    parentFingerprint,
+    chainCode: originNode.chainCode,
+    pubKey: originNode.publicKey,
+    network
+  });
+  if (rebuiltXpub !== xpub)
+    throw new Error('Could not round-trip ephemeral origin xpub');
+  return {
+    ephemeralMasterFingerprint: fromHex(masterFingerprintHex),
+    ephemeralOriginParentFingerprint: parentFingerprint,
+    ephemeralOriginPubKey: originNode.publicKey,
+    ephemeralOriginChainCode: originNode.chainCode
+  };
+};
+
+// Backup entry codec (unified Rewind2 AEAD format).
 
 const readFixedBytes = ({
   serialized,
@@ -123,19 +284,26 @@ const readFixedBytes = ({
   return bytes;
 };
 
-/**
- * Turns a backup entry into the bytes that will be encrypted and stored in the
- * backup transaction's OP_RETURN output.
- */
+/** Serializes a plaintext backup record (explicit mode + ephemeral BIP48 origin). */
 const serializeOnChainBackupEntry = ({
+  vaultMode,
   lockBlocks,
-  ephemeralPubKey,
+  ephemeralMasterFingerprint,
+  ephemeralOriginParentFingerprint,
+  ephemeralOriginPubKey,
+  ephemeralOriginChainCode,
   emergencyOutput,
   triggerSignature,
   rescueSignature
-}: OnChainBackupEntry) => {
-  if (!script.isCanonicalPubKey(ephemeralPubKey))
-    throw new Error('Invalid ephemeral public key');
+}: OnChainBackupEntry): Uint8Array => {
+  if (ephemeralMasterFingerprint.length !== MASTER_FINGERPRINT_BYTES)
+    throw new Error('Invalid ephemeral master fingerprint');
+  if (ephemeralOriginParentFingerprint.length !== PARENT_FINGERPRINT_BYTES)
+    throw new Error('Invalid ephemeral origin parent fingerprint');
+  if (!script.isCanonicalPubKey(ephemeralOriginPubKey))
+    throw new Error('Invalid ephemeral origin public key');
+  if (ephemeralOriginChainCode.length !== CHAIN_CODE_BYTES)
+    throw new Error('Invalid ephemeral origin chain code');
   const emergencyOutputDataBytes = getEmergencyOutputDataBytes(
     emergencyOutput.type
   );
@@ -148,40 +316,43 @@ const serializeOnChainBackupEntry = ({
   if (!Number.isInteger(lockBlocks) || lockBlocks < 0 || lockBlocks > 0xffff)
     throw new Error(`Invalid lockBlocks value ${lockBlocks}`);
 
-  const entryBytes = getOnChainBackupEntryBytes(emergencyOutput.type);
-  const serialized = new Uint8Array(entryBytes);
+  const plaintextBytes = getOnChainBackupPlaintextBytes(emergencyOutput.type);
+  const serialized = new Uint8Array(plaintextBytes);
   let offset = 0;
-  serialized[offset] = ONCHAIN_BACKUP_ENTRY_VERSION;
-  offset += ONCHAIN_BACKUP_ENTRY_VERSION_BYTES;
+  serialized[offset] = VAULT_MODE_IDS[vaultMode];
+  offset += ONCHAIN_BACKUP_VAULT_MODE_BYTES;
   serialized[offset] = getEmergencyOutputTypeId(emergencyOutput.type);
   offset += EMERGENCY_OUTPUT_TYPE_BYTES;
   writeUInt16(serialized, offset, lockBlocks, 'BE');
   offset += LOCK_BLOCKS_BYTES;
-  serialized.set(ephemeralPubKey, offset);
+  serialized.set(ephemeralMasterFingerprint, offset);
+  offset += MASTER_FINGERPRINT_BYTES;
+  serialized.set(ephemeralOriginParentFingerprint, offset);
+  offset += PARENT_FINGERPRINT_BYTES;
+  serialized.set(ephemeralOriginPubKey, offset);
   offset += COMPRESSED_PUBLIC_KEY_BYTES;
+  serialized.set(ephemeralOriginChainCode, offset);
+  offset += CHAIN_CODE_BYTES;
   serialized.set(emergencyOutput.data, offset);
   offset += emergencyOutputDataBytes;
   serialized.set(triggerSignature, offset);
   offset += ONCHAIN_BACKUP_SIGNATURE_BYTES;
   serialized.set(rescueSignature, offset);
   offset += ONCHAIN_BACKUP_SIGNATURE_BYTES;
-  if (offset !== entryBytes)
+  if (offset !== plaintextBytes)
     throw new Error('Invalid on-chain backup entry size');
   return serialized;
 };
 
-/**
- * Reads decrypted backup entry bytes and returns the fields needed to rebuild
- * the trigger and rescue transactions.
- */
+/** Decodes an authenticated plaintext backup record. */
 const decodeOnChainBackupEntry = (
   serialized: Uint8Array
 ): OnChainBackupEntry => {
   let offset = 0;
-  const version = serialized[offset];
-  if (version !== ONCHAIN_BACKUP_ENTRY_VERSION)
-    throw new Error('Unsupported on-chain backup entry version');
-  offset += ONCHAIN_BACKUP_ENTRY_VERSION_BYTES;
+  const vaultModeId = serialized[offset];
+  if (vaultModeId === undefined) throw new Error('Truncated vault mode');
+  const vaultMode = getVaultModeFromId(vaultModeId);
+  offset += ONCHAIN_BACKUP_VAULT_MODE_BYTES;
 
   const emergencyOutputTypeId = serialized[offset];
   if (emergencyOutputTypeId === undefined)
@@ -190,19 +361,41 @@ const decodeOnChainBackupEntry = (
     emergencyOutputTypeId
   );
   offset += EMERGENCY_OUTPUT_TYPE_BYTES;
-  const entryBytes = getOnChainBackupEntryBytes(emergencyOutputType);
-  if (serialized.length !== entryBytes)
+
+  const plaintextBytes = getOnChainBackupPlaintextBytes(emergencyOutputType);
+  if (serialized.length !== plaintextBytes)
     throw new Error('Invalid on-chain backup entry length');
 
   const lockBlocks = readUInt16(serialized, offset, 'BE');
   offset += LOCK_BLOCKS_BYTES;
-  const ephemeralPubKey = readFixedBytes({
+  const ephemeralMasterFingerprint = readFixedBytes({
+    serialized,
+    offset,
+    length: MASTER_FINGERPRINT_BYTES,
+    label: 'ephemeral master fingerprint'
+  });
+  offset += MASTER_FINGERPRINT_BYTES;
+  const ephemeralOriginParentFingerprint = readFixedBytes({
+    serialized,
+    offset,
+    length: PARENT_FINGERPRINT_BYTES,
+    label: 'ephemeral origin parent fingerprint'
+  });
+  offset += PARENT_FINGERPRINT_BYTES;
+  const ephemeralOriginPubKey = readFixedBytes({
     serialized,
     offset,
     length: COMPRESSED_PUBLIC_KEY_BYTES,
-    label: 'ephemeral public key'
+    label: 'ephemeral origin public key'
   });
   offset += COMPRESSED_PUBLIC_KEY_BYTES;
+  const ephemeralOriginChainCode = readFixedBytes({
+    serialized,
+    offset,
+    length: CHAIN_CODE_BYTES,
+    label: 'ephemeral origin chain code'
+  });
+  offset += CHAIN_CODE_BYTES;
   const emergencyOutputDataBytes =
     getEmergencyOutputDataBytes(emergencyOutputType);
   const emergencyOutputData = readFixedBytes({
@@ -228,12 +421,16 @@ const decodeOnChainBackupEntry = (
   offset += ONCHAIN_BACKUP_SIGNATURE_BYTES;
   if (offset !== serialized.length)
     throw new Error('Invalid on-chain backup entry length');
-  if (!script.isCanonicalPubKey(ephemeralPubKey))
-    throw new Error('Invalid ephemeral public key');
+  if (!script.isCanonicalPubKey(ephemeralOriginPubKey))
+    throw new Error('Invalid ephemeral origin public key');
 
   return {
+    vaultMode,
     lockBlocks,
-    ephemeralPubKey,
+    ephemeralMasterFingerprint,
+    ephemeralOriginParentFingerprint,
+    ephemeralOriginPubKey,
+    ephemeralOriginChainCode,
     emergencyOutput: {
       type: emergencyOutputType,
       data: emergencyOutputData
@@ -243,73 +440,171 @@ const decodeOnChainBackupEntry = (
   };
 };
 
-// Backup payload encryption.
+// Backup payload encryption and OP_RETURN framing.
+
+const startsWithRewMagic = (bytes: Uint8Array) =>
+  bytes.length >= ONCHAIN_BACKUP_MAGIC.length &&
+  compare(
+    bytes.subarray(0, ONCHAIN_BACKUP_MAGIC.length),
+    ONCHAIN_BACKUP_MAGIC
+  ) === 0;
+
+const startsWithRewHeader = (bytes: Uint8Array) =>
+  bytes.length >= ONCHAIN_BACKUP_HEADER_BYTES &&
+  startsWithRewMagic(bytes) &&
+  bytes[ONCHAIN_BACKUP_MAGIC.length] === ONCHAIN_BACKUP_VERSION;
 
 /**
- * Finds the REW OP_RETURN payload inside a backup transaction.
+ * Extracts and reassembles the REW OP_RETURN payload inside a backup
+ * transaction. Supports both single-output records (software / capable HWW)
+ * and ordered multi-OP_RETURN records (e.g. Ledger <= 80-byte chunks).
  */
-const extractOpReturnPayload = (backupTxHex: TxHex) => {
+export const extractOpReturnPayload = (backupTxHex: TxHex) => {
   const { tx } = transactionFromHex(backupTxHex);
-  let rewPayload: Uint8Array | undefined;
+  const opReturnChunks: Uint8Array[] = [];
   for (const output of tx.outs) {
-    let payload: Uint8Array | undefined;
+    let data: Uint8Array[] | undefined;
     try {
-      payload = payments.embed({ output: output.script }).data?.[0];
+      data = payments.embed({ output: output.script }).data;
     } catch {}
-    if (
-      payload &&
-      compare(
-        payload.subarray(0, ONCHAIN_BACKUP_MAGIC.length),
-        ONCHAIN_BACKUP_MAGIC
-      ) === 0
-    ) {
-      if (rewPayload) throw new Error('Found multiple REW backup payloads');
-      rewPayload = payload;
+    if (data?.length) {
+      for (const chunk of data) opReturnChunks.push(chunk);
     }
   }
-  return rewPayload;
+  if (!opReturnChunks.length) return undefined;
+
+  let rewHeaderIndex = -1;
+  for (let i = 0; i < opReturnChunks.length; i++) {
+    if (startsWithRewMagic(opReturnChunks[i]!)) {
+      if (rewHeaderIndex >= 0)
+        throw new Error('Found multiple REW backup payloads');
+      rewHeaderIndex = i;
+    }
+  }
+  if (rewHeaderIndex < 0) return undefined;
+
+  const firstChunk = opReturnChunks[rewHeaderIndex]!;
+  if (opReturnChunks.length === 1) return firstChunk;
+  if (startsWithRewHeader(firstChunk))
+    return concat(opReturnChunks.slice(rewHeaderIndex));
+  return firstChunk;
 };
 
-/**
- * Builds the deterministic encryption nonce for one vault index.
- */
+/** Builds the deterministic encryption nonce for one vault index. */
 const getBackupCipherNonce = (vaultIndex: number) => {
   const nonce = new Uint8Array(ONCHAIN_BACKUP_NONCE_BYTES);
   writeUInt32(nonce, ONCHAIN_BACKUP_NONCE_BYTES - 4, vaultIndex, 'BE');
   return nonce;
 };
 
-/**
- * Checks the REW header, derives the vault backup key, and decrypts one backup
- * entry for the given vault index.
- */
-const decryptOnChainBackupEntry = async ({
+const getBackupAad = ({
+  networkId,
+  vaultIndex
+}: {
+  networkId: NetworkId;
+  vaultIndex: number;
+}) => {
+  const indexBytes = new Uint8Array(4);
+  writeUInt32(indexBytes, 0, vaultIndex, 'BE');
+  return concat([
+    ONCHAIN_BACKUP_MAGIC,
+    Uint8Array.of(ONCHAIN_BACKUP_VERSION),
+    fromUtf8(networkId),
+    indexBytes
+  ]);
+};
+
+const encryptOnChainBackupPayload = ({
+  entry,
+  recoverySecret,
+  networkId,
+  vaultIndex
+}: {
+  entry: OnChainBackupEntry;
+  recoverySecret: Uint8Array;
+  networkId: NetworkId;
+  vaultIndex: number;
+}): Uint8Array => {
+  const cipherKey = deriveOnChainBackupKey({
+    recoverySecret,
+    networkId,
+    vaultIndex
+  });
+  const nonce = getBackupCipherNonce(vaultIndex);
+  const aad = getBackupAad({ networkId, vaultIndex });
+  const plaintext = serializeOnChainBackupEntry(entry);
+  try {
+    const ciphertext = xchacha20poly1305(cipherKey, nonce, aad).encrypt(
+      plaintext
+    );
+    return concat([
+      ONCHAIN_BACKUP_MAGIC,
+      Uint8Array.of(ONCHAIN_BACKUP_VERSION),
+      ciphertext
+    ]);
+  } finally {
+    cipherKey.fill(0);
+  }
+};
+
+const decryptOnChainBackupEntry = ({
   payload,
-  signer,
-  network,
+  recoverySecret,
+  networkId,
   vaultIndex
 }: {
   payload: Uint8Array;
-  signer: Signer;
-  network: Network;
+  recoverySecret: Uint8Array;
+  networkId: NetworkId;
   vaultIndex: number;
-}) => {
-  if (
-    compare(
-      payload.subarray(0, ONCHAIN_BACKUP_MAGIC.length),
-      ONCHAIN_BACKUP_MAGIC
-    ) !== 0
-  )
-    throw new Error('Backup payload missing REW header');
-  const cipherKey = await getSeedDerivedCipherKey({
-    vaultPath: getVaultPath(network, vaultIndex),
-    signer,
-    network
+}): OnChainBackupEntry => {
+  if (!startsWithRewHeader(payload))
+    throw new Error('Backup payload missing REW v1 header');
+  const cipherKey = deriveOnChainBackupKey({
+    recoverySecret,
+    networkId,
+    vaultIndex
   });
   const nonce = getBackupCipherNonce(vaultIndex);
-  return decodeOnChainBackupEntry(
-    xchacha20(cipherKey, nonce, payload.subarray(ONCHAIN_BACKUP_MAGIC.length))
-  );
+  const aad = getBackupAad({ networkId, vaultIndex });
+  try {
+    const plaintext = xchacha20poly1305(cipherKey, nonce, aad).decrypt(
+      payload.subarray(ONCHAIN_BACKUP_HEADER_BYTES)
+    );
+    return decodeOnChainBackupEntry(plaintext);
+  } finally {
+    cipherKey.fill(0);
+  }
+};
+
+/**
+ * Resolves the in-memory recovery secret for either a hardware signer (must be
+ * supplied by caller) or a software signer (derived on demand and wiped when
+ * the caller finishes).
+ */
+const withRecoverySecret = async <T>(
+  {
+    signer,
+    network,
+    networkId,
+    recoverySecret
+  }: {
+    signer: Signer;
+    network: Network;
+    networkId: NetworkId;
+    recoverySecret?: Uint8Array | undefined;
+  },
+  fn: (secret: Uint8Array) => Promise<T>
+): Promise<T> => {
+  if (recoverySecret) return fn(recoverySecret);
+  if (signer.type !== SOFTWARE)
+    throw new Error('Recovery secret required for hardware on-chain backup');
+  const derived = deriveSoftwareRecoverySecret({ signer, network, networkId });
+  try {
+    return await fn(derived);
+  } finally {
+    wipeBytes(derived);
+  }
 };
 
 // Transaction helpers.
@@ -441,20 +736,31 @@ const reconstructPresignedTxsFromOnChainBackup = async ({
   entry,
   signer,
   networkId,
-  vaultMode,
   vaultTxHex
 }: {
   entry: OnChainBackupEntry;
   signer: Signer;
   networkId: NetworkId;
-  vaultMode: OnChainBackupVaultMode;
   vaultTxHex: TxHex;
 }) => {
-  const { Output } = ensureDescriptorsFactoryInstance();
+  const { BIP32, Output } = ensureDescriptorsFactoryInstance();
   const network = networkMapping[networkId];
   const { tx: vaultTx, txId: vaultTxId } = transactionFromHex(vaultTxHex);
+  const vaultMode = entry.vaultMode;
+
+  const ephemeralXpub = reconstructBip48OriginXpub({
+    parentFingerprint: entry.ephemeralOriginParentFingerprint,
+    chainCode: entry.ephemeralOriginChainCode,
+    pubKey: entry.ephemeralOriginPubKey,
+    network
+  });
+  const ephemeralLeafPubKey = BIP32.fromBase58(ephemeralXpub, network)
+    .derive(0)
+    .derive(0).publicKey;
+  const rescueKeyExpression = `[${toHex(entry.ephemeralMasterFingerprint)}${getVaultPolicyOriginPath(network)}]${ephemeralXpub}/0/0`;
+
   const vaultOutputScript = payments.p2wpkh({
-    pubkey: entry.ephemeralPubKey,
+    pubkey: ephemeralLeafPubKey,
     network
   }).output;
   if (!vaultOutputScript) throw new Error('Could not build vault output');
@@ -469,13 +775,13 @@ const reconstructPresignedTxsFromOnChainBackup = async ({
   });
   const triggerDescriptor = createTriggerDescriptor({
     unvaultKeyExpression,
-    rescueKeyExpression: toHex(entry.ephemeralPubKey),
+    rescueKeyExpression,
     lockBlocks: entry.lockBlocks
   });
   const triggerDescriptorOutput = new Output({
     descriptor: triggerDescriptor,
     network,
-    signersPubKeys: [entry.ephemeralPubKey]
+    signersPubKeys: [ephemeralLeafPubKey]
   });
   const triggerOutputScript = triggerDescriptorOutput.getScriptPubKey();
   const witnessScript = triggerDescriptorOutput.getWitnessScript();
@@ -485,7 +791,7 @@ const reconstructPresignedTxsFromOnChainBackup = async ({
     entry.emergencyOutput
   );
   const triggerSigningScript = payments.p2pkh({
-    hash: bitcoinCrypto.hash160(entry.ephemeralPubKey),
+    hash: bitcoinCrypto.hash160(ephemeralLeafPubKey),
     network
   }).output;
   if (!triggerSigningScript)
@@ -495,8 +801,8 @@ const reconstructPresignedTxsFromOnChainBackup = async ({
   const rescueSequence = RBF_SEQUENCE;
 
   const triggerAnchorValue = getTriggerAnchorValue(vaultMode);
-  // These fee constants are part of on-chain backup entry version 0. If vault
-  // fee policy changes, add a new backup version instead of changing this path.
+  // These fee constants are part of on-chain backup format version 1. If vault
+  // fee policy changes, add a new backup version instead of changing this.
   const triggerFee = getPresignedTriggerParentFee(
     vaultMode === 'P2A_TRUC'
       ? P2A_TRUC_PRESIGNED_TRIGGER_FEERATE
@@ -514,7 +820,7 @@ const reconstructPresignedTxsFromOnChainBackup = async ({
   triggerTx.addOutput(P2A_OUTPUT_SCRIPT, triggerAnchorValue);
   assertValidSignature({
     signature: entry.triggerSignature,
-    pubkey: entry.ephemeralPubKey,
+    pubkey: ephemeralLeafPubKey,
     hash: triggerTx.hashForWitnessV0(
       0,
       triggerSigningScript,
@@ -525,7 +831,7 @@ const reconstructPresignedTxsFromOnChainBackup = async ({
   });
   triggerTx.setWitness(0, [
     encodeWitnessSignature(entry.triggerSignature),
-    entry.ephemeralPubKey
+    ephemeralLeafPubKey
   ]);
 
   const rescueOutputValue = triggerOutputValue - rescueAnchorValue - rescueFee;
@@ -542,7 +848,7 @@ const reconstructPresignedTxsFromOnChainBackup = async ({
   );
   assertValidSignature({
     signature: entry.rescueSignature,
-    pubkey: entry.ephemeralPubKey,
+    pubkey: ephemeralLeafPubKey,
     hash: rescueTx.hashForWitnessV0(
       0,
       witnessScript,
@@ -554,7 +860,7 @@ const reconstructPresignedTxsFromOnChainBackup = async ({
   const { scriptSatisfaction, nSequence } =
     triggerDescriptorOutput.getScriptSatisfaction([
       {
-        pubkey: entry.ephemeralPubKey,
+        pubkey: ephemeralLeafPubKey,
         signature: rescueSignatureWithHashType
       }
     ]);
@@ -613,8 +919,8 @@ const getVaultPresignedTxDataForBackup = (vault: Vault) => {
 };
 
 /**
- * Extracts the small set of fields needed for the on-chain backup from the
- * already-created presigned trigger and rescue transactions.
+ * Extracts the fields needed for the on-chain backup from the already-created
+ * presigned trigger and rescue transactions and checks immediate round-trip.
  */
 const extractOnChainBackupEntryFromPresignedTxs = async ({
   vault,
@@ -692,30 +998,42 @@ const extractOnChainBackupEntryFromPresignedTxs = async ({
   );
   if (!rescueSignatureWithHashType)
     throw new Error('Rescue signature not found');
-  const entry = {
+
+  const triggerSignature = decodeWitnessSignature(triggerSignatureWithHashType);
+  const rescueSignature = decodeWitnessSignature(rescueSignatureWithHashType);
+  const ephemeralOrigin = extractEphemeralOriginFromTriggerDescriptor({
+    triggerDescriptor: vault.triggerDescriptor,
+    expectedLeafPubKey: ephemeralPubKey,
+    network
+  });
+  const entry: OnChainBackupEntry = {
+    vaultMode,
     lockBlocks,
-    ephemeralPubKey,
+    ...ephemeralOrigin,
     emergencyOutput,
-    triggerSignature: decodeWitnessSignature(triggerSignatureWithHashType),
-    rescueSignature: decodeWitnessSignature(rescueSignatureWithHashType)
+    triggerSignature,
+    rescueSignature
   };
+
   const reconstructed = await reconstructPresignedTxsFromOnChainBackup({
     entry,
     signer,
     networkId: vault.networkId,
-    vaultMode,
     vaultTxHex: vault.vaultTxHex
   });
   if (reconstructed.triggerTx.toHex() !== triggerTxHex)
     throw new Error('On-chain backup cannot reproduce trigger tx');
   if (reconstructed.rescueTx.toHex() !== rescueTxHex)
     throw new Error('On-chain backup cannot reproduce rescue tx');
+  if (reconstructed.triggerDescriptor !== vault.triggerDescriptor)
+    throw new Error('On-chain backup cannot reproduce trigger descriptor');
   return entry;
 };
 
 /**
- * Builds the deterministic wallet descriptor used for backup outputs. A fixed
- * index is used for one vault; `*` is used when scanning during restore.
+ * Builds the deterministic Rewind2 wallet descriptor used for on-chain backup
+ * outputs (`m/84'/coin_type'/1073'/1/<i>`), identical for software and hardware
+ * wallets sharing the same seed.
  */
 export const getOnChainBackupDescriptor = ({
   signer,
@@ -726,14 +1044,15 @@ export const getOnChainBackupDescriptor = ({
   network: Network;
   index: number | '*';
 }) => {
+  const keyPath = index === '*' ? '/1/*' : `/1/${index}`;
+  if (signer.type !== SOFTWARE)
+    return `wpkh(${signer.reserveKeyRoot}${keyPath})`;
   const mnemonic = signer?.mnemonic;
   if (!mnemonic)
     throw new Error('Could not initialize the on-chain backup descriptor');
-  const masterNode = getMasterNode(mnemonic, network);
-  const keyPath = index === '*' ? '/*' : `/${index}`;
   const keyExpression = keyExpressionBIP32({
-    masterNode,
-    originPath: getVaultOriginPath(network),
+    masterNode: getMasterNode(mnemonic, network),
+    originPath: getTriggerReserveAccountPath(network),
     keyPath
   });
   return `wpkh(${keyExpression})`;
@@ -745,7 +1064,7 @@ export const getOnChainBackupDescriptor = ({
  * later backup tx at the selected backup tx fee rate.
  *
  * In the current backup model this funded amount later equals the backup tx
- * fee itself, because the backup tx only creates an OP_RETURN output and does
+ * fee itself, because the backup tx only creates OP_RETURN output(s) and does
  * not send spendable value anywhere else.
  */
 export const getBackupFunding = (
@@ -760,130 +1079,160 @@ export const getBackupFunding = (
 
 /**
  * Verifies that a backup transaction can recreate the exact trigger and rescue
- * transactions stored in the vault before anything is broadcast.
+ * transactions and trigger descriptor stored in the vault before broadcasting.
  */
 const assertOnChainBackupReconstructsPresignedTxs = async ({
   vault,
   signer,
-  backupTxHex
+  backupTxHex,
+  recoverySecret
 }: {
   vault: Vault;
   signer: Signer;
   backupTxHex: TxHex;
+  recoverySecret: Uint8Array;
 }) => {
   const vaultIndex = parseVaultIndex(vault.vaultPath);
-  const network = networkMapping[vault.networkId];
   const payload = extractOpReturnPayload(backupTxHex);
   if (!payload) throw new Error('On-chain backup content not found');
 
   // This is the last cheap safety check before broadcast. If the encrypted
   // OP_RETURN cannot rebuild the exact presigned transactions now, it will not
   // save the user after the vault is already on-chain.
-  const entry = await decryptOnChainBackupEntry({
+  const entry = decryptOnChainBackupEntry({
     payload,
-    signer,
-    network,
+    recoverySecret,
+    networkId: vault.networkId,
     vaultIndex
   });
-  const { triggerTxHex, rescueTxHex, vaultMode } =
-    getVaultPresignedTxDataForBackup(vault);
+  const { triggerTxHex, rescueTxHex } = getVaultPresignedTxDataForBackup(vault);
   const reconstructed = await reconstructPresignedTxsFromOnChainBackup({
     entry,
     signer,
     networkId: vault.networkId,
-    vaultMode,
     vaultTxHex: vault.vaultTxHex
   });
   if (reconstructed.triggerTx.toHex() !== triggerTxHex)
     throw new Error('On-chain backup sanity check failed for trigger tx');
   if (reconstructed.rescueTx.toHex() !== rescueTxHex)
     throw new Error('On-chain backup sanity check failed for rescue tx');
+  if (reconstructed.triggerDescriptor !== vault.triggerDescriptor)
+    throw new Error('On-chain backup sanity check failed for trigger policy');
 };
 
 /**
  * Creates the signed backup transaction that spends the vault's backup output
- * and stores the encrypted REW backup payload in OP_RETURN.
+ * and stores the encrypted REW backup payload in one or more OP_RETURN outputs.
  */
 export const createOnChainBackupTx = async ({
   vault,
-  signer
+  signer,
+  recoverySecret,
+  maxOpReturnDataBytes,
+  signPsbt
 }: {
   vault: Vault;
   signer: Signer;
+  /** Required for hardware signers; derived automatically in memory for software signers. */
+  recoverySecret?: Uint8Array;
+  /** Optional cap per OP_RETURN push; defaults to signer capability. */
+  maxOpReturnDataBytes?: number;
+  /** Optional async PSBT signer (used for hardware wallets). */
+  signPsbt?: (psbt: Psbt) => Promise<void>;
 }): Promise<TxHex> => {
   const { Output } = ensureDescriptorsFactoryInstance();
   const network = networkMapping[vault.networkId];
   const vaultIndex = parseVaultIndex(vault.vaultPath);
   const { tx: vaultTx } = transactionFromHex(vault.vaultTxHex);
-  const entry = await extractOnChainBackupEntryFromPresignedTxs({
-    vault,
-    signer
-  });
 
-  const backupOutput = new Output({
-    descriptor: getOnChainBackupDescriptor({
-      signer,
-      network,
-      index: vaultIndex
-    }),
-    network
-  });
+  return withRecoverySecret(
+    { signer, network, networkId: vault.networkId, recoverySecret },
+    async secret => {
+      const entry = await extractOnChainBackupEntryFromPresignedTxs({
+        vault,
+        signer
+      });
 
-  const backupVout = findVoutByScript(vaultTx, backupOutput.getScriptPubKey());
-  if (backupVout < 0) throw new Error('Backup output not found in vault tx');
+      const backupOutput = new Output({
+        descriptor: getOnChainBackupDescriptor({
+          signer,
+          network,
+          index: vaultIndex
+        }),
+        network
+      });
 
-  const psbtBackup = new Psbt({ network });
-  if (vaultTx.version !== 2 && vaultTx.version !== 3)
-    throw new Error(`Unexpected vault tx version ${vaultTx.version}`);
-  psbtBackup.setVersion(vaultTx.version);
+      const backupVout = findVoutByScript(
+        vaultTx,
+        backupOutput.getScriptPubKey()
+      );
+      if (backupVout < 0)
+        throw new Error('Backup output not found in vault tx');
 
-  const backupInputFinalizer = backupOutput.updatePsbtAsInput({
-    psbt: psbtBackup,
-    txHex: vault.vaultTxHex,
-    vout: backupVout
-  });
+      const psbtBackup = new Psbt({ network });
+      if (vaultTx.version !== 2 && vaultTx.version !== 3)
+        throw new Error(`Unexpected vault tx version ${vaultTx.version}`);
+      psbtBackup.setVersion(vaultTx.version);
 
-  const cipherKey = await getSeedDerivedCipherKey({
-    vaultPath: getVaultPath(network, vaultIndex),
-    signer,
-    network
-  });
-  const content = concat([
-    ONCHAIN_BACKUP_MAGIC,
-    xchacha20(
-      cipherKey,
-      getBackupCipherNonce(vaultIndex),
-      serializeOnChainBackupEntry(entry)
-    )
-  ]);
-  if (
-    content.length !== getOnChainBackupPayloadBytes(entry.emergencyOutput.type)
-  )
-    throw new Error('Invalid on-chain backup payload size');
-  const embed = payments.embed({ data: [content] });
-  if (!embed.output) throw new Error('Could not create backup OP_RETURN');
-  psbtBackup.addOutput({ script: embed.output, value: BigInt(0) });
+      const backupInputFinalizer = backupOutput.updatePsbtAsInput({
+        psbt: psbtBackup,
+        txHex: vault.vaultTxHex,
+        vout: backupVout
+      });
 
-  const mnemonic = signer?.mnemonic;
-  if (!mnemonic) throw new Error('Could not initialize signer for backup tx');
-  signers.signBIP32({
-    psbt: psbtBackup,
-    masterNode: getMasterNode(mnemonic, network)
-  });
-  backupInputFinalizer({ psbt: psbtBackup });
+      const content = encryptOnChainBackupPayload({
+        entry,
+        recoverySecret: secret,
+        networkId: vault.networkId,
+        vaultIndex
+      });
+      if (
+        content.length !==
+        getOnChainBackupPayloadBytes(entry.emergencyOutput.type)
+      )
+        throw new Error('Invalid on-chain backup payload size');
 
-  const backupTx = psbtBackup.extractTransaction();
-  if (!OP_RETURN_BACKUP_TX_VBYTES.includes(backupTx.virtualSize()))
-    throw new Error(`Unexpected backup vsize: ${backupTx.virtualSize()}`);
+      const effectiveMaxOpReturnDataBytes =
+        maxOpReturnDataBytes ?? getSignerMaxOpReturnDataBytes(signer);
+      const chunks = splitBackupPayload(content, effectiveMaxOpReturnDataBytes);
 
-  const backupTxHex = backupTx.toHex();
-  await assertOnChainBackupReconstructsPresignedTxs({
-    vault,
-    signer,
-    backupTxHex
-  });
+      for (const chunk of chunks) {
+        const embed = payments.embed({ data: [chunk] });
+        if (!embed.output) throw new Error('Could not create backup OP_RETURN');
+        psbtBackup.addOutput({ script: embed.output, value: BigInt(0) });
+      }
 
-  return backupTxHex;
+      if (signPsbt) {
+        await signPsbt(psbtBackup);
+      } else {
+        const mnemonic = signer?.mnemonic;
+        if (!mnemonic)
+          throw new Error('Could not initialize signer for backup tx');
+        signers.signBIP32({
+          psbt: psbtBackup,
+          masterNode: getMasterNode(mnemonic, network)
+        });
+      }
+      backupInputFinalizer({ psbt: psbtBackup });
+
+      const backupTx = psbtBackup.extractTransaction();
+      const expectedVbytes = getOpReturnBackupTxVbytes(
+        chunks.map(chunk => chunk.length)
+      );
+      if (!expectedVbytes.includes(backupTx.virtualSize()))
+        throw new Error(`Unexpected backup vsize: ${backupTx.virtualSize()}`);
+
+      const backupTxHex = backupTx.toHex();
+      await assertOnChainBackupReconstructsPresignedTxs({
+        vault,
+        signer,
+        backupTxHex,
+        recoverySecret: secret
+      });
+
+      return backupTxHex;
+    }
+  );
 };
 
 // Restore scanning.
@@ -898,7 +1247,8 @@ const restoreVaultFromOnChainBackupTx = async ({
   vaultTxHex,
   backupTxHex,
   explorer,
-  vaultTxBlockHeight
+  vaultTxBlockHeight,
+  recoverySecret
 }: {
   signer: Signer;
   networkId: NetworkId;
@@ -907,6 +1257,7 @@ const restoreVaultFromOnChainBackupTx = async ({
   backupTxHex: TxHex;
   explorer: Explorer;
   vaultTxBlockHeight?: number | undefined;
+  recoverySecret: Uint8Array;
 }): Promise<Vault> => {
   const network = networkMapping[networkId];
   const { vaultId, vaultPath } = getVaultIdentity({
@@ -915,21 +1266,16 @@ const restoreVaultFromOnChainBackupTx = async ({
     index: vaultIndex
   });
   const { tx: vaultTx } = transactionFromHex(vaultTxHex);
-  let vaultMode: OnChainBackupVaultMode;
-  // Restore has the vault tx and backup tx, but not the trigger tx yet. In the
-  // current no-extra-byte format, vault tx version is the mode contract.
-  if (vaultTx.version === 3) vaultMode = 'P2A_TRUC';
-  else if (vaultTx.version === 2) vaultMode = 'P2A_NON_TRUC';
-  else throw new Error(`Unexpected vault tx version ${vaultTx.version}`);
   const payload = extractOpReturnPayload(backupTxHex);
   if (!payload) throw new Error('On-chain backup content not found');
 
-  const entry = await decryptOnChainBackupEntry({
+  const entry = decryptOnChainBackupEntry({
     payload,
-    signer,
-    network,
+    recoverySecret,
+    networkId,
     vaultIndex
   });
+
   const {
     vaultOutput,
     triggerTx,
@@ -944,7 +1290,6 @@ const restoreVaultFromOnChainBackupTx = async ({
     entry,
     signer,
     networkId,
-    vaultMode,
     vaultTxHex
   });
   const triggerTxHex = triggerTx.toHex();
@@ -1014,13 +1359,15 @@ const fetchOnChainVault = async ({
   signer,
   networkId,
   descriptor,
-  index
+  index,
+  recoverySecret
 }: {
   discovery: DiscoveryInstance;
   signer: Signer;
   networkId: NetworkId;
   descriptor: string;
   index: number;
+  recoverySecret: Uint8Array;
 }): Promise<{ isIndexUsed: boolean; vault?: Vault }> => {
   const descriptorWithIndex = { descriptor, index };
   await discovery.fetch(descriptorWithIndex);
@@ -1061,7 +1408,8 @@ const fetchOnChainVault = async ({
               vaultTxHex: candidateVaultTxData.txHex,
               backupTxHex,
               explorer,
-              vaultTxBlockHeight: candidateVaultTxData.blockHeight
+              vaultTxBlockHeight: candidateVaultTxData.blockHeight,
+              recoverySecret
             })
           };
         } catch (error) {
@@ -1084,12 +1432,15 @@ export const fetchOnChainVaults = async ({
   discovery,
   signer,
   networkId,
-  firstIndexToCheck = 0
+  firstIndexToCheck = 0,
+  recoverySecret
 }: {
   discovery: DiscoveryInstance;
   signer: Signer;
   networkId: NetworkId;
   firstIndexToCheck?: number;
+  /** Required for hardware signers; derived automatically in memory for software signers. */
+  recoverySecret?: Uint8Array;
 }): Promise<Vaults> => {
   const network = networkMapping[networkId];
   const descriptor = getOnChainBackupDescriptor({
@@ -1097,21 +1448,25 @@ export const fetchOnChainVaults = async ({
     network,
     index: '*'
   });
-  const restoredVaults: Vaults = {};
-
-  let index = firstIndexToCheck;
-  while (true) {
-    const { isIndexUsed, vault } = await fetchOnChainVault({
-      discovery,
-      signer,
-      networkId,
-      descriptor,
-      index
-    });
-    if (vault) restoredVaults[vault.vaultId] = vault;
-    if (!isIndexUsed) break;
-    index++;
-  }
-
-  return restoredVaults;
+  return withRecoverySecret(
+    { signer, network, networkId, recoverySecret },
+    async secret => {
+      const restoredVaults: Vaults = {};
+      let index = firstIndexToCheck;
+      while (true) {
+        const { isIndexUsed, vault } = await fetchOnChainVault({
+          discovery,
+          signer,
+          networkId,
+          descriptor,
+          index,
+          recoverySecret: secret
+        });
+        if (vault) restoredVaults[vault.vaultId] = vault;
+        if (!isIndexUsed) break;
+        index++;
+      }
+      return restoredVaults;
+    }
+  );
 };

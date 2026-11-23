@@ -73,19 +73,15 @@ import { batchedUpdates } from '~/common/lib/batchedUpdates';
 import { toBigInt, toNumber } from '../lib/sats';
 import { getTriggerAnchorValue } from '../lib/p2aPolicy';
 import {
-  getOpReturnBackupTxVbytes,
-  MAX_SINGLE_OP_RETURN_BACKUP_TX_VSIZE,
+  getMaxOnChainBackupTxVsize,
   TRIGGER_TX_VBYTES
 } from '../lib/vaultSizes';
+import { getSignerMaxOpReturnDataBytes } from '../lib/wallets';
 import {
   accountsFingerprint,
   utxoFingerprint
 } from '../lib/walletFingerprints';
 
-// Estimate only until the hardware backup codec supplies the actual outputs.
-const HARDWARE_BACKUP_ESTIMATED_VSIZE = Math.max(
-  ...getOpReturnBackupTxVbytes([80, 80, 80, 60])
-);
 const EMPTY_FEE_ESTIMATES: FeeEstimates = {};
 
 export default function VaultSetUp({
@@ -125,9 +121,9 @@ export default function VaultSetUp({
   const signer = signers?.[0];
   const isHardwareWallet = signer !== undefined && signer.type !== 'SOFTWARE';
   const hardwareAccount = isHardwareWallet ? signer.account : undefined;
-  const backupTxVsize = isHardwareWallet
-    ? HARDWARE_BACKUP_ESTIMATED_VSIZE
-    : MAX_SINGLE_OP_RETURN_BACKUP_TX_VSIZE;
+  const backupTxVsize = getMaxOnChainBackupTxVsize(
+    signer ? getSignerMaxOpReturnDataBytes(signer) : undefined
+  );
 
   if (!utxosData)
     throw new Error('SetUpVaultScreen cannot be called with unset raw utxos');
@@ -763,11 +759,6 @@ export default function VaultSetUp({
       keyboardShouldPersistTaps="handled"
       contentContainerClassName="items-center pt-5 px-4"
     >
-      {isHardwareWallet && (
-        <Text className="w-full max-w-screen-sm mb-4 text-sm text-slate-600">
-          {t('hardwareWallet.vaultPreviewNotice')}
-        </Text>
-      )}
       {walletChanged ? (
         <View className="w-full max-w-screen-sm mx-4" style={containerStyle}>
           <View className="mb-8">
@@ -834,7 +825,7 @@ export default function VaultSetUp({
           </View>
           <View className="self-center flex-row items-center gap-4">
             <Button onPress={navigation.goBack}>{t('goBack')}</Button>
-            {!isHardwareWallet && !isBlockedByPendingUtxos ? (
+            {!isBlockedByPendingUtxos ? (
               <Button mode="secondary" onPress={handleAddFunds}>
                 {t('wallet.vault.funding.addButton')}
               </Button>

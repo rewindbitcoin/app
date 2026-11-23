@@ -16,13 +16,13 @@ export const fixtures = {
     MAX_PRESIGNED_FEE_RATE_CEILING: 10000,
     LOCK_BLOCKS: 10,
     TRIGGER_FEE_RATE: 1,
-    VAULT_PATH: `m/1073/<network>'/0'/<index>`,
+    VAULT_PATH: `m/84'/<network>'/1073'/1/<index>`,
     expected: {
       masterFingerprint: '73c5da0a',
       unvaultKey:
-        "[73c5da0a/0']tpubD97UxEEVXiRs2uHYkHSU6ddidnoP2XQ54ddFZYJ7Cqo1szH58GtZeEDf7yiGGz5ABCaECZE5AusSmQWfFvoAeM56m6CzoB77UGDb1wTwDyz/0",
+        "[73c5da0a/48'/1'/0'/2']tpubDFH9dgzveyD8zTbPUFuLrGmCydNvxehyNdUXKJAQN8x4aZ4j6UZqGfnqFrD4NqyaTVGKbvEW54tsvPTK2UoSbCC1PJY8iCNiwTL3RWZEheQ/0/0",
       unvaultPubKeyHex:
-        '03038c1b21ba6eb640c4d325fcd23e62e1740b05364e2f8cf4d02036e506ad2aec',
+        '030b90ed2e86bad7f2a4fe9769bb417d7ba9caa1124807dbfb362dfbeeb65e7e01',
       coldAddress: 'bcrt1qdj8q2slg766q6c6atuz0vqjghzrtaum39nxal0',
       defaultAccount:
         "wpkh([73c5da0a/84'/1'/0']tpubDC8msFGeGuwnKG9Upg7DM2b4DaRqg3CUZa5g8v2SRQ6K4NSkxUgd7HsL2XVWbVm39yBA4LAxysQAm397zwQSQoQgewGiYZqrA9DsP4zbQ1M/0/*)",

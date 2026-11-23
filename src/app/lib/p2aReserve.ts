@@ -17,7 +17,7 @@ import {
 import { toBigInt, toNumber } from './sats';
 import { findVoutByScript, transactionFromHex } from './bitcoin';
 import { getMasterNode } from './vaultDescriptors';
-import type { Signer } from './wallets';
+import { SOFTWARE, type Signer } from './wallets';
 
 // P2A input weight = base input (36 prevout + 1 scriptLen + 4 sequence) * 4
 // plus segwit marker/flag (2) and witness (1 stack item count + 1 empty push)
@@ -114,6 +114,8 @@ export const getTriggerReserveDescriptorForVaultIndex = ({
   network: Network;
   vaultIndex: number;
 }) => {
+  if (signer.type !== SOFTWARE)
+    return `wpkh(${signer.reserveKeyRoot}/0/${vaultIndex})`;
   const mnemonic = signer?.mnemonic;
   if (!mnemonic)
     throw new Error(

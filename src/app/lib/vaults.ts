@@ -56,7 +56,7 @@ import type {
 } from '@bitcoinerlab/discovery';
 import { coinselect, maxFunds, dustThreshold } from './coinselect';
 import type { Explorer } from '@bitcoinerlab/explorer';
-import { coinTypeFromNetwork, type NetworkId, networkMapping } from './network';
+import { type NetworkId, networkMapping } from './network';
 import {
   fetchSpendingTx,
   findVoutByScript,
@@ -98,7 +98,7 @@ import {
 
 import { RESCUE_TX_VBYTES, TRIGGER_TX_VBYTES } from './vaultSizes';
 import { generateMnemonic } from 'bip39';
-import { parseVaultIndex } from './rewindPaths';
+import { parseVaultIndex, getVaultPolicyOriginPath } from './rewindPaths';
 
 export type TxHex = string;
 export type TxId = string;
@@ -453,7 +453,8 @@ export const createCpfpChildTxHex = async ({
   utxosData,
   changeOutput,
   signer,
-  network
+  network,
+  signPsbt: customSignPsbt
 }: {
   parentTxHex: TxHex;
   parentFee: number;
@@ -462,6 +463,7 @@ export const createCpfpChildTxHex = async ({
   changeOutput: OutputInstance;
   signer: Signer;
   network: Network;
+  signPsbt?: (psbt: Psbt) => Promise<void>;
 }): Promise<TxHex | undefined> => {
   const packageEstimate = estimateCpfpPackage({
     parentTxHex,
@@ -479,6 +481,7 @@ export const createCpfpChildTxHex = async ({
     hash: parentTx.getId(),
     index: packageEstimate.anchorOutputIndex,
     sequence: RBF_SEQUENCE,
+    nonWitnessUtxo: fromHex(parentTxHex),
     witnessUtxo: {
       script: P2A_OUTPUT_SCRIPT,
       value: toBigInt(packageEstimate.anchorValue)
@@ -497,7 +500,10 @@ export const createCpfpChildTxHex = async ({
     value: toBigInt(packageEstimate.childOutputValue)
   });
 
-  if (utxosData.length > 0) await signPsbt(signer, network, psbt);
+  if (utxosData.length > 0) {
+    if (customSignPsbt) await customSignPsbt(psbt);
+    else await signPsbt(signer, network, psbt);
+  }
   psbt.finalizeInput(0, () => ({
     finalScriptSig: new Uint8Array(0),
     finalScriptWitness: Uint8Array.of(0)
@@ -1394,7 +1400,10 @@ const buildVaultTxContext = async ({
   network: Network;
 }) => {
   const { Output } = ensureDescriptorsFactoryInstance();
-  const randomKeyOriginPath = `/84'/${coinTypeFromNetwork(network)}'/0'`;
+  // Both software and hardware vaults use the BIP48 P2WSH origin for the
+  // ephemeral key so the trigger descriptor satisfies hardware Miniscript
+  // policy rules and remains portable across signers sharing the same seed.
+  const randomKeyOriginPath = getVaultPolicyOriginPath(network);
   const randomKeyDerivationPath = `/0/0`;
   const { keyExpression: randomKeyExpression, pubkey: randomPubKey } =
     await deriveKeyExpressionAndPubKey({
@@ -1479,7 +1488,9 @@ export const createVault = async ({
   vaultIndex,
   vaultMode,
   shiftFeesToBackupTx,
-  networkId
+  networkId,
+  signVaultPsbt,
+  onVaultSigned
 }: {
   vaultedAmount: bigint | 'MAX_FUNDS';
   /** The unvault key expression that must be used to create triggerDescriptor */
@@ -1512,6 +1523,10 @@ export const createVault = async ({
   vaultMode: 'P2A_TRUC' | 'P2A_NON_TRUC';
   shiftFeesToBackupTx: boolean;
   networkId: NetworkId;
+  /** Optional custom async signer for the vault funding PSBT (used by hardware signers). */
+  signVaultPsbt?: (psbt: Psbt) => Promise<void>;
+  /** Called right after the funding tx is signed and before ephemeral pre-signing starts. */
+  onVaultSigned?: () => void;
 }) => {
   const network = networkMapping[networkId];
   const {
@@ -1578,7 +1593,9 @@ export const createVault = async ({
     });
   }
   //Sign
-  await signPsbt(signer, network, psbtVault);
+  if (signVaultPsbt) await signVaultPsbt(psbtVault);
+  else await signPsbt(signer, network, psbtVault);
+  onVaultSigned?.();
   //Finalize
   vaultFinalizers.forEach(finalizer => finalizer({ psbt: psbtVault }));
   const vaultTx = psbtVault.extractTransaction();

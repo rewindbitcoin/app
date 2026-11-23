@@ -18,6 +18,7 @@ import {
 import { Accounts, Signer, Signers, SOFTWARE } from './wallets';
 import type { Account } from '@bitcoinerlab/discovery';
 import { ensureDescriptorsFactoryInstance } from './descriptorsFactory';
+import { getVaultPolicyOriginPath } from './rewindPaths';
 
 const getNetworkCacheKey = (network: Network) =>
   `${network.bech32}:${network.pubKeyHash}:${network.scriptHash}:${network.wif}:${network.bip32.public}:${network.bip32.private}`;
@@ -469,13 +470,13 @@ export const createUnvaultKeyExpression = async ({
   if (signer.type === SOFTWARE) {
     const mnemonic = signer.mnemonic;
     if (!mnemonic) throw new Error(`mnemonic not provided for ${signer.type}`);
-    const unvaultKeyExpression = keyExpressionBIP32({
+    return keyExpressionBIP32({
       masterNode: getMasterNode(mnemonic, network),
-      originPath: "/0'",
-      keyPath: '/0'
+      originPath: getVaultPolicyOriginPath(network),
+      keyPath: '/0/0'
     });
-    return unvaultKeyExpression;
-  } else throw new Error(`Signer type ${signer.type} not supported`);
+  }
+  return `${signer.vaultPolicyKeyRoot}/0/0`;
 };
 
 export const createTriggerDescriptor = ({

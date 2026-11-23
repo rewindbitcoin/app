@@ -187,7 +187,16 @@ export const estimateSendTxFee = ({
   return coinselected.fee;
 };
 
-const signPsbt = async (signer: Signer, network: Network, psbtVault: Psbt) => {
+const signPsbt = async (
+  signer: Signer,
+  network: Network,
+  psbtVault: Psbt,
+  customSignPsbt?: (psbt: Psbt) => Promise<void>
+) => {
+  if (customSignPsbt) {
+    await customSignPsbt(psbtVault);
+    return;
+  }
   const mnemonic = signer?.mnemonic;
   if (!mnemonic) throw new Error('Could not initialize the signer');
   const masterNode = getMasterNode(mnemonic, network);
@@ -202,7 +211,8 @@ export const calculateTx = async ({
   amount,
   network,
   changeOutput,
-  signer
+  signer,
+  signPsbt: customSignPsbt
 }: {
   utxosData: UtxosData;
   /**
@@ -216,6 +226,7 @@ export const calculateTx = async ({
   network: Network;
   changeOutput: OutputInstance;
   signer: Signer;
+  signPsbt?: (psbt: Psbt, selectedUtxosData: UtxosData) => Promise<void>;
 }) => {
   const coinselected = sendCoinselect({
     utxosData,
@@ -256,7 +267,12 @@ export const calculateTx = async ({
     });
   }
   //Sign
-  await signPsbt(signer, network, psbt);
+  await signPsbt(
+    signer,
+    network,
+    psbt,
+    customSignPsbt ? p => customSignPsbt(p, sendUtxosData) : undefined
+  );
   //Finalize
   finalizers.forEach(finalizer => finalizer({ psbt }));
   const tx = psbt.extractTransaction(true);

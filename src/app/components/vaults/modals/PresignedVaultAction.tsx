@@ -123,6 +123,12 @@ export type PresignedVaultActionProps = (
  *   parent-only confirmation when no reserve is available and relay policy
  *   accepts the parent.
  */
+const REGTEST_FALLBACK_FEE_ESTIMATES: FeeEstimates = {
+  '1': 1,
+  '6': 1,
+  '144': 1
+};
+
 const PresignedVaultAction = ({
   role,
   vault,
@@ -165,7 +171,11 @@ const PresignedVaultAction = ({
   // Reset when the user changes the Tape fee simulation setting, otherwise this
   // hidden modal would keep showing the previously latched fee ranges.
   const feeEstimates = useFirstDefinedValue<FeeEstimates>(
-    feeEstimatesRealTime,
+    feeEstimatesRealTime && Object.keys(feeEstimatesRealTime).length > 0
+      ? feeEstimatesRealTime
+      : vault.networkId === 'REGTEST'
+        ? REGTEST_FALLBACK_FEE_ESTIMATES
+        : feeEstimatesRealTime,
     settings?.TAPE_FEE_ESTIMATE_OVERRIDE
   );
   const triggerTxHex = vaultStatus.triggerTxHex;

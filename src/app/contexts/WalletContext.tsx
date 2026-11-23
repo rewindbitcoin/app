@@ -33,11 +33,15 @@ import {
   sendAckToWatchtower
 } from '../lib/watchtower';
 import {
+  LEDGER,
   walletTitle as walletTitleFn,
   type Accounts,
+  type LedgerPolicyReceipt,
   type Signers,
   type Wallets
 } from '../lib/wallets';
+import { exportHardwareRecoverySecret } from '../lib/hww/hardwareSigner';
+import { wipeBytes } from '../lib/backup/recoverySecret';
 import { electrumParams, getAPIs } from '../lib/walletDerivedData';
 import { networkMapping, type NetworkId } from '../lib/network';
 import {
@@ -72,7 +76,10 @@ import { AppState, AppStateStatus, Platform } from 'react-native';
 import { batchedUpdates } from '../../common/lib/batchedUpdates';
 import { fetchP2PVaults } from '../lib/backup/p2p';
 import { getWalletDataCipherKey } from '../lib/backup/shared';
-import { parseVaultIndex } from '../lib/rewindPaths';
+import {
+  getTriggerReserveAccountPath,
+  parseVaultIndex
+} from '../lib/rewindPaths';
 import {
   createOnChainBackupTx,
   fetchOnChainVaults,
@@ -263,11 +270,9 @@ export type WalletContextType = {
   /**
    * Finds the first unused on-chain backup index for the active wallet.
    *
-   * @param minimumIndex Lowest acceptable vault index. Use this to stay above
-   * known legacy P2P backup indexes. Defaults to 0.
    * @returns The first vault index with no on-chain backup history.
    */
-  getNextOnChainBackupIndex: (minimumIndex?: number) => Promise<number>;
+  getNextOnChainBackupIndex: () => Promise<number>;
   getReceiveDescriptorWithNextIndex: () => Promise<{
     descriptor: string;
     index: number;
@@ -356,8 +361,13 @@ export type WalletContextType = {
   }) => TxHistory | undefined;
   pushVaultRegisterWTAndUpdateStates: (
     vault: Vault,
-    customWalletChangeToTrack?: DescriptorWithIndex
+    customWalletChangeToTrack?: DescriptorWithIndex,
+    prebuiltBackupTxHex?: string
   ) => Promise<{ backupTxHex: string }>;
+  updateLedgerPolicies: (policies: LedgerPolicyReceipt[]) => Promise<void>;
+  recoverHardwareVaults: (options?: {
+    onStep?: (step: 'connect' | 'recoverySecret' | 'scanning') => void;
+  }) => Promise<{ recoveredCount: number; addedCount: number }>;
   txPushAndUpdateStates: (
     txHex: string,
     customWalletChangeToTrack?: DescriptorWithIndex
@@ -544,7 +554,7 @@ const WalletProviderRaw = ({
   // then, once the signers is retrieved i'll be able to retrieve the rest,
   // which depends on the signers cipher key which is used to encrypt the
   // rest of the data
-  const [signers, , , clearSignersCache, signersStorageStatus] =
+  const [signers, setSigners, , clearSignersCache, signersStorageStatus] =
     useStorage<Signers>(
       canInitSigners ? `SIGNERS_${activeWallet.walletId}` : undefined,
       SERIALIZABLE,
@@ -2201,44 +2211,22 @@ const WalletProviderRaw = ({
     walletsHistoryData
   ]);
 
-  const getNextOnChainBackupIndex = useCallback(
-    async (minimumIndex = 0) => {
-      const network =
-        activeWallet?.networkId && networkMapping[activeWallet.networkId];
-      if (!network) throw new Error('Network not ready');
-      if (!discovery) throw new Error('Discovery not ready');
-      if (!signers) throw new Error('Signers not ready');
-      const signer = signers[0];
-      if (!signer) throw new Error('signer unavailable');
-      const descriptor = getOnChainBackupDescriptor({
-        signer,
-        network,
-        index: '*'
-      });
-
-      // Without legacy P2P vaults, on-chain backup indexes start at 0 and are
-      // consecutive, so one ranged fetch finds the first missing index.
-      if (minimumIndex === 0) {
-        await discovery.fetch({ descriptor, gapLimit: 1 });
-        return discovery.getNextIndex({ descriptor });
-      } else {
-        let nextIndex = minimumIndex;
-
-        while (true) {
-          await discovery.fetch({ descriptor, index: nextIndex });
-          const history = discovery.getHistory({
-            descriptor,
-            index: nextIndex
-          });
-          if (!history.length) {
-            return nextIndex;
-          }
-          nextIndex++;
-        }
-      }
-    },
-    [activeWallet?.networkId, discovery, signers]
-  );
+  const getNextOnChainBackupIndex = useCallback(async () => {
+    const network =
+      activeWallet?.networkId && networkMapping[activeWallet.networkId];
+    if (!network) throw new Error('Network not ready');
+    if (!discovery) throw new Error('Discovery not ready');
+    if (!signers) throw new Error('Signers not ready');
+    const signer = signers[0];
+    if (!signer) throw new Error('signer unavailable');
+    const descriptor = getOnChainBackupDescriptor({
+      signer,
+      network,
+      index: '*'
+    });
+    await discovery.fetch({ descriptor, gapLimit: 1 });
+    return discovery.getNextIndex({ descriptor });
+  }, [activeWallet?.networkId, discovery, signers]);
 
   /**
    * Selects the account for automatic receive/change defaults. Used accounts win,
@@ -2848,21 +2836,20 @@ const WalletProviderRaw = ({
           source: 'p2p'
         });
 
-        const p2pBackupFloor =
-          lastP2PBackupVaultIndex ?? activeWallet.lastP2PBackupVaultIndex;
-        const highestKnownVaultIndex = Object.values(
+        const onChainBackupPrefix = `m${getTriggerReserveAccountPath(network)}/1/`;
+        const highestKnownOnChainVaultIndex = Object.values(
           updatedVaultsAfterP2P
         ).reduce(
           (highestIndex, vault) =>
-            Math.max(highestIndex, parseVaultIndex(vault.vaultPath)),
+            vault.vaultPath.startsWith(onChainBackupPrefix)
+              ? Math.max(highestIndex, parseVaultIndex(vault.vaultPath))
+              : highestIndex,
           -1
         );
-        const firstOnChainBackupIndexToCheck = Math.max(
-          p2pBackupFloor !== undefined ? p2pBackupFloor + 1 : 0,
-          highestKnownVaultIndex + 1
-        );
-        // Hardware onboarding discovers the public account only. It does not
-        // have the recovery key or format used by software wallets.
+        const firstOnChainBackupIndexToCheck =
+          highestKnownOnChainVaultIndex + 1;
+        // Hardware wallets never cache the recovery secret, so on-chain
+        // recovery is triggered explicitly by the user with the device connected.
         const { result: onChainVaults } =
           signer.type === 'SOFTWARE'
             ? await netRequestRef.current({
@@ -3147,7 +3134,6 @@ const WalletProviderRaw = ({
     persistAccounts,
     setSyncingBlockchain,
     activeWallet?.walletId,
-    activeWallet?.lastP2PBackupVaultIndex,
     accounts,
     t,
     discovery,
@@ -3227,10 +3213,129 @@ const WalletProviderRaw = ({
    *
    * If the push or saving state fail for any reason, then it throws.
    */
+  const updateLedgerPolicies = useCallback(
+    async (policies: LedgerPolicyReceipt[]) => {
+      if (!signers) return;
+      const signer = signers[0];
+      if (!signer || signer.type !== LEDGER) return;
+      await setSigners({
+        ...signers,
+        0: {
+          ...signer,
+          ledgerPolicies: policies
+        }
+      });
+    },
+    [setSigners, signers]
+  );
+
+  const recoverHardwareVaults = useCallback(
+    async ({
+      onStep
+    }: {
+      onStep?: (step: 'connect' | 'recoverySecret' | 'scanning') => void;
+    } = {}): Promise<{ recoveredCount: number; addedCount: number }> => {
+      if (
+        !activeWallet ||
+        !discovery ||
+        !signers ||
+        !vaults ||
+        !vaultsStatuses ||
+        !accounts ||
+        tipHeight === undefined ||
+        gapLimit === undefined
+      )
+        throw new Error('Wallet state not ready for hardware vault recovery');
+      const signer = signers[0];
+      if (!signer || signer.type === 'SOFTWARE')
+        throw new Error('Active wallet is not a hardware wallet');
+
+      const network = networkMapping[activeWallet.networkId];
+      let recoverySecret: Uint8Array | undefined;
+      let restoredVaults: Vaults;
+      try {
+        recoverySecret = await exportHardwareRecoverySecret({
+          signer,
+          network,
+          networkId: activeWallet.networkId,
+          ...(onStep ? { onStep } : {})
+        });
+        onStep?.('scanning');
+        restoredVaults = await fetchOnChainVaults({
+          discovery,
+          signer,
+          networkId: activeWallet.networkId,
+          firstIndexToCheck: 0,
+          recoverySecret
+        });
+      } finally {
+        wipeBytes(recoverySecret);
+      }
+
+      const recoveredCount = Object.keys(restoredVaults).length;
+      const updatedVaults = mergeRestoredVaults({
+        currentVaults: vaults,
+        restoredVaults,
+        source: 'on-chain'
+      });
+      const addedCount =
+        Object.keys(updatedVaults).length - Object.keys(vaults).length;
+
+      if (addedCount > 0 || recoveredCount > 0) {
+        const freshVaultsStatuses = await fetchVaultsStatuses(
+          updatedVaults,
+          vaultsStatuses,
+          discovery.getExplorer(),
+          signer,
+          network
+        );
+        const hotDescriptors = getHotDescriptors(
+          updatedVaults,
+          freshVaultsStatuses,
+          accounts,
+          tipHeight
+        );
+        if (hotDescriptors.length > 0) {
+          await discovery.fetch({ descriptors: hotDescriptors, gapLimit });
+        }
+        const stateUpdatePromises: Array<Promise<void>> = [];
+        batchedUpdates(() => {
+          stateUpdatePromises.push(
+            setVaults(updatedVaults),
+            setVaultsStatuses(freshVaultsStatuses),
+            setUtxosHistoryExport(
+              updatedVaults,
+              freshVaultsStatuses,
+              accounts,
+              tipHeight
+            )
+          );
+        });
+        await Promise.all(stateUpdatePromises);
+      }
+
+      return { recoveredCount, addedCount };
+    },
+    [
+      accounts,
+      activeWallet,
+      discovery,
+      gapLimit,
+      setUtxosHistoryExport,
+      setVaults,
+      setVaultsStatuses,
+      signers,
+      tipHeight,
+      vaults,
+      vaultsStatuses
+    ]
+  );
+
   const pushVaultRegisterWTAndUpdateStates = useCallback(
     async (
       vault: Vault,
-      customWalletChangeToTrack?: DescriptorWithIndex
+      customWalletChangeToTrack?: DescriptorWithIndex,
+      prebuiltBackupTxHex?: string
     ): Promise<{ backupTxHex: string }> => {
       if (!vaults || !vaultsStatuses)
         throw new Error('vaults and vaultsStatuses should be defined');
@@ -3269,15 +3374,20 @@ const WalletProviderRaw = ({
       // presigned trigger/rescue txs. If that fails, stop before broadcasting
       // the vault package so we never create an unrecoverable on-chain vault.
       let backupTxHex: string;
-      try {
-        backupTxHex = await createOnChainBackupTx({ vault, signer });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        // The create screen uses this prefix to show a precise pre-broadcast
-        // message instead of the generic "maybe sent" package-push warning.
-        throw new Error(
-          `${ONCHAIN_BACKUP_PRE_BROADCAST_ERROR_PREFIX} ${message}`
-        );
+      if (prebuiltBackupTxHex) {
+        backupTxHex = prebuiltBackupTxHex;
+      } else {
+        try {
+          backupTxHex = await createOnChainBackupTx({ vault, signer });
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          // The create screen uses this prefix to show a precise pre-broadcast
+          // message instead of the generic "maybe sent" package-push warning.
+          throw new Error(
+            `${ONCHAIN_BACKUP_PRE_BROADCAST_ERROR_PREFIX} ${message}`
+          );
+        }
       }
       await pushTxPackage({
         parentTxHex: vault.vaultTxHex,
@@ -3444,6 +3554,8 @@ const WalletProviderRaw = ({
     utxosData: activeWallet && walletsUtxosData[activeWallet.walletId],
     historyData: activeWallet && walletsHistoryData[activeWallet.walletId],
     pushVaultRegisterWTAndUpdateStates,
+    updateLedgerPolicies,
+    recoverHardwareVaults,
     txPushAndUpdateStates,
     syncBlockchain,
     syncingBlockchain: !!(

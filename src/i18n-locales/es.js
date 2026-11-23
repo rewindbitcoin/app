@@ -79,28 +79,59 @@ export default {
     software: 'Billetera software',
     ledger: 'Ledger (Speculos)',
     setupDescription:
-      'Añade o recupera la primera cuenta SegWit nativa de tu Ledger de pruebas. Solo se guardan los datos públicos de la cuenta.',
+      'Añade o recupera tu cuenta SegWit nativa y la política Rewind Reserve desde tu Ledger. Solo se guardan los datos públicos de la cuenta.',
     connect: 'Conectar Ledger',
     accountReady: 'Cuenta lista',
-    openWallet: 'Abrir billetera de solo lectura',
-    readOnly:
-      'Billetera de pruebas de solo lectura. Puedes ver el saldo y el historial sin el dispositivo. Aún no se puede enviar ni recuperar bóvedas.',
-    previewVault: 'Previsualizar una bóveda',
-    vaultPreviewNotice:
-      'Vista previa en regtest. Solo se usan fondos confirmados de esta cuenta SegWit nativa para los cálculos. Las comisiones son provisionales. No se firma ni se envía ninguna transacción.',
-    vaultRescueAddress: 'Dirección de rescate',
+    openWallet: 'Abrir billetera',
+    approveReserveKey:
+      'Aprueba la exportación de la clave pública Rewind Reserve en tu dispositivo.',
+    approveReservePolicy:
+      'Revisa y registra la política de cuenta «Rewind Reserve» en tu dispositivo.',
+    approveRecoverySecret:
+      'Aprueba la exportación de la clave de recuperación en tu dispositivo (solo en memoria, nunca se guarda).',
+    approveFundingTx:
+      'Revisa y firma la transacción de financiación de la bóveda en tu dispositivo. Aún no se transmite nada.',
+    presigningVault:
+      'Prefirmando las transacciones de descongelado y rescate con la clave efímera temporal...',
+    approveBackupTx:
+      'Revisa y firma la transacción de copia cifrada en cadena en tu dispositivo (varias salidas OP_RETURN de valor cero).',
+    verifyingBackup:
+      'Verificando que la copia cifrada reconstruye la bóveda antes de transmitir...',
+    createVaultIntro:
+      'Revisa los detalles de la bóveda. Tu Ledger aprobará la clave de recuperación, la transacción de financiación y la copia cifrada en cadena antes de transmitir nada.',
+    signAndCreateVault: 'Firmar y Crear Bóveda',
+    retryBroadcast: 'Reintentar Envío',
+    broadcastRetryHint:
+      'Las transacciones ya están firmadas y verificadas. Reintenta para transmitir exactamente el mismo paquete.',
+    deviceApprovalTitle: 'Aprueba en la Billetera Hardware',
+    approveSendTx: 'Revisa y firma la transacción en tu dispositivo.',
+    approveVaultSpendPolicy:
+      'Revisa y registra la política «Rewind Vault» en tu dispositivo para gastar esta bóveda descongelada.',
+    approveTriggerCpfpTx:
+      'Revisa y firma la transacción de comisión de descongelado en tu dispositivo. El ancla P2A de 0 sat aparece como entrada externa.',
+    verifyAddressOnDevice: 'Verificar dirección en el dispositivo',
+    verifyAddressHint:
+      'Compara y confirma la dirección que aparece en tu dispositivo.',
+    addressVerified: 'Dirección verificada en el dispositivo',
+    addressVerificationDeclined:
+      'Se rechazó la verificación de la dirección en el dispositivo.',
+    recoverVaultsHint:
+      '¿Necesitas restaurar bóvedas existentes de la cadena usando tu Ledger?',
+    recoverVaultsButton: 'Recuperar bóvedas',
+    scanningVaults: 'Buscando bóvedas cifradas en la cadena...',
+    recoverVaultsSuccess_one: 'Se recuperó {{count}} bóveda de la cadena.',
+    recoverVaultsSuccess_other: 'Se recuperaron {{count}} bóvedas de la cadena.',
+    recoverVaultsAlreadySynced_one:
+      'La única bóveda en cadena ({{count}}) ya está en esta billetera.',
+    recoverVaultsAlreadySynced_other:
+      'Las {{count}} bóvedas en cadena ya están en esta billetera.',
+    recoverVaultsNone: 'No se encontraron bóvedas en cadena para esta billetera.',
     vaultPackageFee: 'Comisión estimada de financiación y copia',
     connectSigner: 'Conecta tu billetera hardware.',
-    registerPreviewPolicy: 'Probar la política en el dispositivo',
-    readPolicyKey: 'Si el dispositivo te lo pide, aprueba la exportación de la clave pública de la bóveda.',
-    approvePolicy: 'Revisa y aprueba la política de prueba en el dispositivo.',
     policyPendingTitle: 'Aprobación pendiente en el dispositivo',
     policyPendingMessage:
       'Aprueba o rechaza la solicitud en el dispositivo antes de volver atrás.',
-    policyDeclined: 'Se rechazó la aprobación en el dispositivo. No se envió nada.',
-    policyReady: 'El dispositivo aprobó la política de prueba. No se creó ninguna bóveda.',
-    previewNextSteps:
-      'En el flujo completo, firmarás la financiación y la copia cifrada en cadena antes de publicarlas.'
+    policyDeclined: 'Se rechazó la aprobación en el dispositivo. No se envió nada.'
   },
   wallet: {
     vaultTab: 'Bóvedas',

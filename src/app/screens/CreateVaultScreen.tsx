@@ -50,7 +50,6 @@ import {
   normalizeVaultNameText
 } from '../lib/vaultLabels';
 import { transactionFromHex } from '../lib/bitcoin';
-import { networkMapping } from '../lib/network';
 import { ONCHAIN_BACKUP_PRE_BROADCAST_ERROR_PREFIX } from '../lib/backup/onchain';
 import HardwareVaultReview from '../components/HardwareVaultReview';
 
@@ -75,11 +74,11 @@ export default function CreateVaultScreen({
   const { signers, networkId } = useWallet();
   const signer = signers?.[0];
   if (signer && signer.type !== 'SOFTWARE') {
-    if (__DEV__ && networkId === 'REGTEST' && vaultSettings?.fundingQuote) {
+    if (networkId && vaultSettings?.fundingQuote) {
       return (
         <HardwareVaultReview
           signer={signer}
-          network={networkMapping[networkId]}
+          networkId={networkId}
           vaultSettings={vaultSettings}
         />
       );
@@ -397,14 +396,13 @@ function SoftwareCreateVaultScreen({
         (await getChangeDescriptorWithNextIndex());
       if (!shouldContinueCreate()) return;
 
-      const nextP2PBackupIndex = lastP2PBackupVaultIndex + 1;
-      const { result: nextOnChainBackupIndex } = await netRequest({
+      const { result: nextVaultIndex } = await netRequest({
         whenToastErrors: 'ON_ANY_ERROR',
         errorMessage: message => t('createVault.fetchIssues', { message }),
-        func: () => getNextOnChainBackupIndex(nextP2PBackupIndex)
+        func: () => getNextOnChainBackupIndex()
       });
       if (!shouldContinueCreate()) return;
-      if (nextOnChainBackupIndex === undefined) {
+      if (nextVaultIndex === undefined) {
         //The toast with prev error message will have been shown.
         goBack();
         return;
@@ -412,10 +410,6 @@ function SoftwareCreateVaultScreen({
 
       const randomSigner = await getRandomSigner(networkId);
       if (!shouldContinueCreate()) return;
-      const nextVaultIndex = Math.max(
-        nextP2PBackupIndex,
-        nextOnChainBackupIndex
-      );
       const nextVaultIdentity = getVaultIdentity({
         signer,
         networkId,

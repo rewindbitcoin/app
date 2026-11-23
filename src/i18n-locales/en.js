@@ -83,28 +83,59 @@ export default {
     software: 'Software wallet',
     ledger: 'Ledger (Speculos)',
     setupDescription:
-      'Add or recover the first Native SegWit account from your Ledger test device. Only public account data is saved.',
+      'Add or recover your Native SegWit account and Rewind Reserve policy from your Ledger device. Only public account data is saved.',
     connect: 'Connect Ledger',
     accountReady: 'Account ready',
-    openWallet: 'Open read-only wallet',
-    readOnly:
-      'Read-only test wallet. Balance and history work without the device. Sending and vault recovery are not available yet.',
-    previewVault: 'Preview vault setup',
-    vaultPreviewNotice:
-      'Regtest preview. Only confirmed funds from this Native SegWit account are considered. Fees are provisional. No transaction will be signed or sent.',
-    vaultRescueAddress: 'Rescue address',
+    openWallet: 'Open wallet',
+    approveReserveKey:
+      'Approve the Rewind Reserve public key export on your device.',
+    approveReservePolicy:
+      'Review and register the "Rewind Reserve" account policy on your device.',
+    approveRecoverySecret:
+      'Approve the Rewind recovery key export on your device (kept in memory only, never saved).',
+    approveFundingTx:
+      'Review and sign the vault funding transaction on your device. Nothing is broadcast yet.',
+    presigningVault:
+      'Pre-signing trigger and rescue transactions with temporary ephemeral key...',
+    approveBackupTx:
+      'Review and sign the encrypted on-chain backup transaction on your device (multiple zero-value OP_RETURN outputs).',
+    verifyingBackup:
+      'Verifying that the encrypted backup reproduces your vault before broadcasting...',
+    createVaultIntro:
+      'Review your vault details. Your Ledger will approve the recovery key, funding transaction, and encrypted on-chain backup before anything is broadcast.',
+    signAndCreateVault: 'Sign & Create Vault',
+    retryBroadcast: 'Retry Broadcast',
+    broadcastRetryHint:
+      'Your transactions are already signed and verified. Retry broadcast to submit the exact same package.',
+    deviceApprovalTitle: 'Approve on Hardware Wallet',
+    approveSendTx: 'Review and sign the transaction on your device.',
+    approveVaultSpendPolicy:
+      'Review and register the "Rewind Vault" policy on your device to spend this unfrozen vault.',
+    approveTriggerCpfpTx:
+      'Review and sign the unfreeze fee transaction on your device. The 0-sat P2A anchor appears as an external input.',
+    verifyAddressOnDevice: 'Verify address on device',
+    verifyAddressHint:
+      'Compare and confirm the address displayed on your device.',
+    addressVerified: 'Address verified on device',
+    addressVerificationDeclined: 'Address verification was declined on device.',
+    recoverVaultsHint:
+      'Need to restore existing vaults from the blockchain using your Ledger?',
+    recoverVaultsButton: 'Recover vaults',
+    scanningVaults: 'Scanning blockchain for encrypted vaults...',
+    recoverVaultsSuccess_one: 'Recovered {{count}} vault from the blockchain.',
+    recoverVaultsSuccess_other:
+      'Recovered {{count}} vaults from the blockchain.',
+    recoverVaultsAlreadySynced_one:
+      'All {{count}} on-chain vault is already in this wallet.',
+    recoverVaultsAlreadySynced_other:
+      'All {{count}} on-chain vaults are already in this wallet.',
+    recoverVaultsNone: 'No on-chain vaults were found for this wallet.',
     vaultPackageFee: 'Estimated setup and backup fee',
     connectSigner: 'Connect your hardware wallet.',
-    registerPreviewPolicy: 'Try vault policy on device',
-    readPolicyKey: 'If asked, approve the export of the public vault key on your device.',
-    approvePolicy: 'Review and approve the test vault policy on your device.',
     policyPendingTitle: 'Device approval pending',
     policyPendingMessage:
       'Approve or reject the request on your device before going back.',
-    policyDeclined: 'Device approval was declined. Nothing was sent.',
-    policyReady: 'The device approved the test policy. No vault was created.',
-    previewNextSteps:
-      'In the complete flow, you will sign the funding transaction and the encrypted on-chain backup before publishing.'
+    policyDeclined: 'Device approval was declined. Nothing was sent.'
   },
   wallet: {
     vaultTab: 'Vaults',

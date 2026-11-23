@@ -36,6 +36,14 @@ To generate the random well-known key for thunder den, we used:
 export const SOFTWARE = 'SOFTWARE' as const;
 export const LEDGER = 'LEDGER' as const;
 
+export type LedgerPolicyReceipt = {
+  name: string;
+  descriptorTemplate: string;
+  keyRoots: string[];
+  policyId: string;
+  policyHmac: string;
+};
+
 export type Signer = {
   masterFingerprint: string;
   signerName?: string;
@@ -45,11 +53,28 @@ export type Signer = {
       type: typeof LEDGER;
       // Public receiving descriptor; no live connection or recovery secret.
       account: Account;
+      // Public BIP84 reserve/backup account root: `[fp/84'/c'/1073']xpub`.
+      // `/0/<i>` is the per-vault trigger reserve; `/1/<i>` is the on-chain backup output.
+      reserveKeyRoot: string;
+      // Public BIP48 P2WSH vault policy root: `[fp/48'/c'/0'/2']xpub`.
+      vaultPolicyKeyRoot: string;
+      // Cached public Ledger policy registration receipts (HMACs). Never a secret.
+      // Ledger does not store policies in device flash; keeping the receipt
+      // avoids re-approving the same policy on subsequent spends.
+      ledgerPolicies: LedgerPolicyReceipt[];
       mnemonic?: never;
     }
 );
 
 export type HardwareSigner = Extract<Signer, { account: Account }>;
+
+/**
+ * Maximum data payload bytes supported in a single OP_RETURN output by this
+ * signer. `undefined` means a single large OP_RETURN is preferred.
+ */
+export const getSignerMaxOpReturnDataBytes = (
+  signer: Signer
+): number | undefined => (signer.type === LEDGER ? 80 : undefined);
 
 /**
  * These will keep the list of the non-vault descriptors used in a wallet.

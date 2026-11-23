@@ -2,27 +2,22 @@
 // Licensed under the GNU GPL v3 or later. See the LICENSE file for details.
 
 import { MessageFactory } from '@bitcoinerlab/btcmessage';
-import type { DiscoveryInstance } from '@bitcoinerlab/discovery';
-import type { Explorer } from '@bitcoinerlab/explorer';
 import * as secp256k1 from '@bitcoinerlab/secp256k1';
-import { networks, Transaction } from 'bitcoinjs-lib';
+import { networks } from 'bitcoinjs-lib';
 import { toHex } from 'uint8array-tools';
 
 import { fixtures } from './fixtutres';
-import legacyBackups from './fixtures/legacy-onchain-backups.json';
 import {
   getSeedDerivedCipherKey,
   getWalletDataCipherKey
 } from '../dist/src/app/lib/backup/shared';
-import {
-  createOnChainBackupTx,
-  fetchOnChainVaults
-} from '../dist/src/app/lib/backup/onchain';
-import { getVaultIdentity } from '../dist/src/app/lib/backup/vaultIdentity';
+import { getLegacyP2PVaultIdentity } from '../dist/src/app/lib/backup/vaultIdentity';
 import { getMasterNode } from '../dist/src/app/lib/vaultDescriptors';
 import type { Signer } from '../dist/src/app/lib/wallets';
 
-// Captured with descriptors 3.0.6, secp256k1 1.2.0 and btcmessage 4.0.1.
+// Rewind1 published compatibility vectors captured with descriptors 3.0.6,
+// secp256k1 1.2.0 and btcmessage 4.0.1. These must stay stable to preserve
+// Rewind1 Community Backup P2P recovery and local app-data encryption.
 const legacyKeys = [
   {
     path: "m/1073'/0'/1'/0",
@@ -74,7 +69,7 @@ const signer: Signer = {
   masterFingerprint: fixtures.edge2edge.expected.masterFingerprint
 };
 
-describe('backup compatibility across crypto dependency updates', () => {
+describe('Rewind1 backup compatibility across crypto dependency updates', () => {
   test.each(legacyKeys)(
     'preserves signatures and cipher keys at $path',
     async vector => {
@@ -115,59 +110,20 @@ describe('backup compatibility across crypto dependency updates', () => {
     }
   );
 
-  test.each(legacyBackups)(
-    'restores an existing $vaultMode backup with real derived keys',
-    async fixture => {
-      const networkId = 'REGTEST';
-      const fundingTx = Transaction.fromHex(fixture.fundingTxHex);
-      const explorer = {
-        fetchTx: async (txId: string) => {
-          if (txId !== fundingTx.getId())
-            throw new Error('Unexpected fixture txid');
-          return fixture.fundingTxHex;
-        },
-        fetchBlockStatus: async () => ({
-          blockHash: '0'.repeat(64),
-          blockHeight: 1,
-          blockTime: 1700000000,
-          irreversible: true
-        })
-      } as unknown as Explorer;
-      const discovery = {
-        fetch: async () => undefined,
-        getHistory: ({ index }: { index?: number }) =>
-          index === fixture.vaultIndex
-            ? [fixture.vaultTxHex, fixture.backupTxHex].map(txHex => ({
-                txHex,
-                blockHeight: 1,
-                irreversible: true
-              }))
-            : [],
-        getExplorer: () => explorer
-      } as unknown as DiscoveryInstance;
-      const vaults = await fetchOnChainVaults({
-        discovery,
-        signer,
-        networkId,
-        firstIndexToCheck: fixture.vaultIndex
-      });
-      const { vaultId } = getVaultIdentity({
-        signer,
-        networkId,
-        index: fixture.vaultIndex
-      });
-      const vault = vaults[vaultId];
-      if (!vault) throw new Error('Legacy backup was not restored');
-      expect(vault.vaultTxHex).toBe(fixture.vaultTxHex);
-      expect(vault.vaultedAmount).toBe(fixtures.edge2edge.VAULTED_AMOUNT);
-      expect(
-        Object.values(vault.txMap)
-          .map(tx => tx.txId)
-          .sort()
-      ).toEqual([...fixture.expectedTxIds].sort());
-      expect(await createOnChainBackupTx({ vault, signer })).toBe(
-        fixture.backupTxHex
-      );
-    }
-  );
+  test('preserves Rewind1 legacy P2P vault identity paths', () => {
+    const mainnetId = getLegacyP2PVaultIdentity({
+      signer,
+      networkId: 'BITCOIN',
+      index: 7
+    });
+    expect(mainnetId.vaultPath).toBe("m/1073'/0'/0'/7");
+    expect(mainnetId.vaultId).toMatch(/^[0-9a-f]{66}$/);
+
+    const regtestId = getLegacyP2PVaultIdentity({
+      signer,
+      networkId: 'REGTEST',
+      index: 0
+    });
+    expect(regtestId.vaultPath).toBe("m/1073'/1'/0'/0");
+  });
 });

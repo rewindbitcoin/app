@@ -40,6 +40,7 @@ import {
   WALLETS
 } from '../screens';
 import { exportLabels, exportWallet } from '../lib/backup/walletExport';
+import { isHardwareUserRejection } from '../lib/hww/hardwareSigner';
 import { electrumParams, getAPIs } from '../lib/walletDerivedData';
 import { ElectrumExplorer, EsploraExplorer } from '@bitcoinerlab/explorer';
 import { NetworkId, networkMapping } from '../lib/network';
@@ -309,7 +310,8 @@ const SettingsScreen = () => {
     exportBip329Labels,
     signers,
     syncingBlockchain,
-    deleteWallet
+    deleteWallet,
+    recoverHardwareVaults
   } = useWallet();
   useEffect(() => {
     // Dev Fast Refresh can reset WalletContext while preserving this route.
@@ -631,6 +633,38 @@ const SettingsScreen = () => {
 
   const signer = signers?.[0];
   const mnemonic = signer?.mnemonic;
+  const isHardwareWallet = signer !== undefined && signer.type !== 'SOFTWARE';
+  const [isRecoveringHardwareVaults, setIsRecoveringHardwareVaults] =
+    useState<boolean>(false);
+
+  const handleRecoverHardwareVaults = useCallback(async () => {
+    if (isRecoveringHardwareVaults) return;
+    setIsRecoveringHardwareVaults(true);
+    try {
+      const { recoveredCount, addedCount } = await recoverHardwareVaults();
+      toast.show(
+        addedCount > 0
+          ? t('hardwareWallet.recoverVaultsSuccess', { count: addedCount })
+          : recoveredCount > 0
+            ? t('hardwareWallet.recoverVaultsAlreadySynced', {
+                count: recoveredCount
+              })
+            : t('hardwareWallet.recoverVaultsNone'),
+        { type: addedCount > 0 ? 'success' : 'normal', duration: 4000 }
+      );
+    } catch (error) {
+      toast.show(
+        isHardwareUserRejection(error)
+          ? t('hardwareWallet.policyDeclined')
+          : error instanceof Error
+            ? error.message
+            : String(error),
+        { type: 'warning', duration: 4000 }
+      );
+    } finally {
+      setIsRecoveringHardwareVaults(false);
+    }
+  }, [isRecoveringHardwareVaults, recoverHardwareVaults, t, toast]);
 
   const openLabelsImportModal = useCallback(() => {
     batchedUpdates(() => {
@@ -815,6 +849,19 @@ const SettingsScreen = () => {
                 label={t('settings.labels.import')}
                 onPress={openLabelsImportModal}
               />
+              {isHardwareWallet && (
+                <SettingsItem
+                  icon={{
+                    family: 'MaterialCommunityIcons',
+                    name: 'shield-sync-outline'
+                  }}
+                  label={t('hardwareWallet.recoverVaultsButton')}
+                  {...(isRecoveringHardwareVaults
+                    ? { initialValue: t('hardwareWallet.scanningVaults') }
+                    : {})}
+                  onPress={handleRecoverHardwareVaults}
+                />
+              )}
               {mnemonic && (
                 <SettingsItem
                   icon={{

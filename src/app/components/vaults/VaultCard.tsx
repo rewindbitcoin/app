@@ -29,7 +29,7 @@ import {
 import VaultIcon from '../VaultIcon';
 import { useTranslation } from 'react-i18next';
 import { formatBalance, formatBlocks } from '../../lib/format';
-import { useToast } from '../../../common/ui';
+import { ActivityIndicator, Modal, useToast } from '../../../common/ui';
 
 import { useSettings } from '../../hooks/useSettings';
 import type { BlockStatus } from '@bitcoinerlab/explorer';
@@ -78,9 +78,20 @@ import {
 } from '../../lib/vaultLabels';
 import { transactionFromHex } from '../../lib/bitcoin';
 import { computeOutput } from '../../lib/vaultDescriptors';
+import type { FeeEstimates } from '../../lib/fees';
+import {
+  isHardwareUserRejection,
+  signHardwarePsbt,
+  type HardwareSignStep
+} from '../../lib/hww/hardwareSigner';
 
 const LOADING_TEXT = '     ';
 const INITIAL_NOW_SECONDS = Math.floor(Date.now() / 1000);
+const REGTEST_FALLBACK_FEE_ESTIMATES: FeeEstimates = {
+  '1': 1,
+  '6': 1,
+  '144': 1
+};
 
 const RawVault = ({
   setVaultNotificationAcknowledged,
@@ -135,6 +146,8 @@ const RawVault = ({
   const navigation = useNavigation<NavigationPropsByScreenId['WALLET_HOME']>();
   const [isTriggerBeingHandled, setIsTriggerBeingHandled] =
     useState<boolean>(false);
+  const [hardwareSignStep, setHardwareSignStep] =
+    useState<HardwareSignStep | null>(null);
 
   const { t } = useTranslation();
   const toast = useToast();
@@ -145,7 +158,7 @@ const RawVault = ({
   const { settings } = useSettings();
   if (!settings) throw new Error('Settings has not been retrieved');
   const {
-    feeEstimates,
+    feeEstimates: rawFeeEstimates,
     historyData,
     labels,
     networkId,
@@ -155,8 +168,15 @@ const RawVault = ({
     pushTxPackage,
     setWalletLabelText,
     setWalletLabelTextsIfEmpty,
-    trackAccount
+    trackAccount,
+    updateLedgerPolicies
   } = useWallet();
+  const feeEstimates =
+    rawFeeEstimates && Object.keys(rawFeeEstimates).length > 0
+      ? rawFeeEstimates
+      : vault.networkId === 'REGTEST'
+        ? REGTEST_FALLBACK_FEE_ESTIMATES
+        : rawFeeEstimates;
   const vaultName = getVaultName({
     vault,
     labels,
@@ -344,6 +364,7 @@ const RawVault = ({
             // Trigger fee bumping always spends the full reserve set first; any
             // normal wallet inputs here were explicitly selected by the user as
             // a supplement and return leftover value to wallet change.
+            const bumpSigner = actionBumpPlan.signer;
             const childTxHex = await createCpfpChildTxHex({
               parentTxHex: triggerData.parentTxHex,
               parentFee: triggerData.parentFee,
@@ -353,8 +374,29 @@ const RawVault = ({
                 ...walletSupplementUtxosData
               ],
               changeOutput,
-              signer: actionBumpPlan.signer,
-              network
+              signer: bumpSigner,
+              network,
+              ...(bumpSigner.type !== 'SOFTWARE'
+                ? {
+                    signPsbt: async psbt => {
+                      try {
+                        await signHardwarePsbt({
+                          signer: bumpSigner,
+                          network,
+                          psbt,
+                          onStep: setHardwareSignStep,
+                          onPoliciesUpdated: updateLedgerPolicies
+                        });
+                      } catch (signError) {
+                        if (isHardwareUserRejection(signError))
+                          throw new Error(t('hardwareWallet.policyDeclined'));
+                        throw signError;
+                      } finally {
+                        setHardwareSignStep(null);
+                      }
+                    }
+                  }
+                : {})
             });
             if (!childTxHex)
               throw new Error('Cannot build trigger fee-bump transaction');
@@ -428,6 +470,7 @@ const RawVault = ({
         };
         updateVaultStatus(vault.vaultId, newVaultStatus);
       } finally {
+        setHardwareSignStep(null);
         setIsTriggerBeingHandled(false);
       }
     },
@@ -445,6 +488,7 @@ const RawVault = ({
       vault,
       vaultStatus,
       updateVaultStatus,
+      updateLedgerPolicies,
       netRequest,
       toast,
       t,
@@ -1524,6 +1568,20 @@ const RawVault = ({
         isVisible={showDelegate}
         onClose={handleCloseDelegate}
       />
+      <Modal
+        headerMini
+        title={t('hardwareWallet.deviceApprovalTitle')}
+        isVisible={hardwareSignStep !== null}
+      >
+        <View className="px-4 py-3 items-center gap-3">
+          <ActivityIndicator size="large" />
+          <Text className="text-base text-center text-slate-700">
+            {hardwareSignStep === 'connect'
+              ? t('hardwareWallet.connectSigner')
+              : t('hardwareWallet.approveTriggerCpfpTx')}
+          </Text>
+        </View>
+      </Modal>
     </View>
   );
 };

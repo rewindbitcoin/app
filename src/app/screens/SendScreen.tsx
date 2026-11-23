@@ -16,6 +16,7 @@ import { batchedUpdates } from '~/common/lib/batchedUpdates';
 import { useNavigation } from '@react-navigation/native';
 import { View, Text } from 'react-native';
 import {
+  ActivityIndicator,
   Button,
   IconType,
   KeyboardAwareScrollView,
@@ -53,11 +54,24 @@ import useFirstDefinedValue from '~/common/hooks/useFirstDefinedValue';
 import useArrayChangeDetector from '~/common/hooks/useArrayChangeDetector';
 import { useLocalization } from '../hooks/useLocalization';
 import type { UtxosData } from '../lib/vaults';
+import { compare } from 'uint8array-tools';
 import { transactionFromHex } from '../lib/bitcoin';
+import { ensureDescriptorsFactoryInstance } from '../lib/descriptorsFactory';
+import {
+  isHardwareUserRejection,
+  signHardwarePsbt,
+  type HardwareSignStep
+} from '../lib/hww/hardwareSigner';
 import {
   accountsFingerprint,
   utxoFingerprint
 } from '../lib/walletFingerprints';
+
+const REGTEST_FALLBACK_FEE_ESTIMATES: FeeEstimates = {
+  '1': 1,
+  '6': 1,
+  '144': 1
+};
 
 export default function Send() {
   const insets = useSafeAreaInsets();
@@ -83,6 +97,7 @@ export default function Send() {
     getPreferredAccount,
     txPushAndUpdateStates,
     setWalletLabelText,
+    updateLedgerPolicies,
     signers
   } = useWallet();
 
@@ -105,7 +120,13 @@ export default function Send() {
 
   //Cache to avoid flickering in the Sliders
   const btcFiat = useFirstDefinedValue<number>(btcFiatRealTime);
-  const feeEstimates = useFirstDefinedValue<FeeEstimates>(feeEstimatesRealTime);
+  const feeEstimates = useFirstDefinedValue<FeeEstimates>(
+    feeEstimatesRealTime && Object.keys(feeEstimatesRealTime).length > 0
+      ? feeEstimatesRealTime
+      : networkId === 'REGTEST'
+        ? REGTEST_FALLBACK_FEE_ESTIMATES
+        : feeEstimatesRealTime
+  );
 
   if (!sendableUtxosData || !sendUtxosAvailability)
     throw new Error('SendScreen cannot be called with unset utxos');
@@ -130,6 +151,7 @@ export default function Send() {
   const hasPendingUtxos = sendableUtxosData.length !== rawUtxosData.length;
   const signer = signers[0];
   if (!signer) throw new Error('signer unavailable');
+  const isHardwareWallet = signer.type !== 'SOFTWARE';
   const network = networkMapping[networkId];
   const sendCoinControlUtxosAvailability =
     vaults && tipStatus?.blockHeight !== undefined
@@ -170,6 +192,8 @@ export default function Send() {
     isAdvancedOptionsVisible ||
     customChangeAddressSelection !== null;
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [hardwareSignStep, setHardwareSignStep] =
+    useState<HardwareSignStep | null>(null);
   const [sendLabelDraft, setSendLabelDraft] = useState<string>('');
   const { t } = useTranslation();
   const toast = useToast();
@@ -287,6 +311,10 @@ export default function Send() {
 
   const txHexRef = useRef<string>(undefined);
   const feeRef = useRef<number>(undefined);
+  const pendingChangeDescriptorRef = useRef<{
+    descriptor: string;
+    index: number;
+  }>(undefined);
   const handleOpenAdvancedOptions = useCallback(() => {
     setIsAdvancedOptionsVisible(true);
   }, []);
@@ -328,6 +356,28 @@ export default function Send() {
         customChangeDescriptorWithIndex ??
         (await getChangeDescriptorWithNextIndex());
       const changeOutput = computeOutput(changeDescriptorWithIndex, network);
+      if (isHardwareWallet) {
+        const estimatedFee = estimateSendTxFee({
+          utxosData: pickedSendableUtxosData ?? sendableUtxosData,
+          coinControl,
+          address,
+          feeRate,
+          amount,
+          network,
+          changeOutput
+        });
+        if (estimatedFee !== null) {
+          txHexRef.current = undefined;
+          feeRef.current = estimatedFee;
+          pendingChangeDescriptorRef.current = changeDescriptorWithIndex;
+          setIsConfirm(true);
+        } else {
+          feeRef.current = undefined;
+          pendingChangeDescriptorRef.current = undefined;
+          toast.show(t('send.txCalculateError'), { type: 'warning' });
+        }
+        return;
+      }
       const txHexAndFee = await calculateTx({
         signer,
         utxosData: pickedSendableUtxosData ?? sendableUtxosData,
@@ -363,24 +413,81 @@ export default function Send() {
     coinControl,
     network,
     signer,
+    isHardwareWallet,
     t,
     address,
     amount,
     feeRate
   ]);
   const handleOK = useCallback(async () => {
+    let shouldGoBack = true;
     try {
-      if (!txHexRef.current || !feeRef.current)
+      setIsSubmitting(true);
+      let finalTxHex = txHexRef.current;
+
+      if (signer.type !== 'SOFTWARE') {
+        if (
+          feeRate === null ||
+          amount === null ||
+          address === null ||
+          !pendingChangeDescriptorRef.current
+        )
+          throw new Error('Hardware send state incomplete');
+        const changeOutput = computeOutput(
+          pendingChangeDescriptorRef.current,
+          network
+        );
+        const { Output } = ensureDescriptorsFactoryInstance();
+        const vaultTriggerScripts = Object.values(vaults ?? {}).map(vault => ({
+          descriptor: vault.triggerDescriptor,
+          script: new Output({
+            descriptor: vault.triggerDescriptor,
+            network
+          }).getScriptPubKey()
+        }));
+
+        const txHexAndFee = await calculateTx({
+          signer,
+          utxosData: pickedSendableUtxosData ?? sendableUtxosData,
+          coinControl,
+          address,
+          feeRate,
+          amount,
+          network,
+          changeOutput,
+          signPsbt: async (psbt, selectedUtxosData) => {
+            const descriptorsToRegister: string[] = [];
+            for (const utxo of selectedUtxosData) {
+              const utxoScript = utxo.output.getScriptPubKey();
+              const match = vaultTriggerScripts.find(
+                item => compare(item.script, utxoScript) === 0
+              );
+              if (match && !descriptorsToRegister.includes(match.descriptor))
+                descriptorsToRegister.push(match.descriptor);
+            }
+            await signHardwarePsbt({
+              signer,
+              network,
+              psbt,
+              ...(descriptorsToRegister.length
+                ? { descriptorsToRegister }
+                : {}),
+              onStep: setHardwareSignStep,
+              onPoliciesUpdated: updateLedgerPolicies
+            });
+          }
+        });
+        setHardwareSignStep(null);
+        if (!txHexAndFee) throw new Error('Could not calculate transaction');
+        finalTxHex = txHexAndFee.txHex;
+        feeRef.current = txHexAndFee.fee;
+      }
+
+      if (!finalTxHex || feeRef.current === undefined)
         throw new Error('txHex or fee not set in last phase');
 
-      // Set loading state to true
-      setIsSubmitting(true);
-
-      const { txId } = transactionFromHex(txHexRef.current);
-      await txPushAndUpdateStates(
-        txHexRef.current,
-        customChangeDescriptorWithIndex
-      );
+      const { txId } = transactionFromHex(finalTxHex);
+      await txPushAndUpdateStates(finalTxHex, customChangeDescriptorWithIndex);
       if (sendLabelDraft.trim()) {
         try {
           await setWalletLabelText({
@@ -395,13 +502,26 @@ export default function Send() {
       toast.show(t('send.txSuccess'), { type: 'success' });
     } catch (err) {
       console.warn(err);
-      toast.show(t('send.txPushError'), { type: 'warning' });
+      if (isHardwareWallet && isHardwareUserRejection(err)) {
+        shouldGoBack = false;
+        setIsConfirm(false);
+        toast.show(t('hardwareWallet.policyDeclined'), { type: 'warning' });
+      } else if (isHardwareWallet && !txHexRef.current) {
+        shouldGoBack = false;
+        setIsConfirm(false);
+        toast.show(err instanceof Error ? err.message : t('send.txPushError'), {
+          type: 'warning'
+        });
+      } else {
+        toast.show(t('send.txPushError'), { type: 'warning' });
+      }
     } finally {
-      // Reset loading state
+      setHardwareSignStep(null);
       setIsSubmitting(false);
       txHexRef.current = undefined;
       feeRef.current = undefined;
-      goBack();
+      pendingChangeDescriptorRef.current = undefined;
+      if (shouldGoBack) goBack();
     }
   }, [
     toast,
@@ -410,7 +530,18 @@ export default function Send() {
     t,
     sendLabelDraft,
     setWalletLabelText,
-    customChangeDescriptorWithIndex
+    customChangeDescriptorWithIndex,
+    isHardwareWallet,
+    signer,
+    feeRate,
+    amount,
+    address,
+    network,
+    vaults,
+    pickedSendableUtxosData,
+    sendableUtxosData,
+    coinControl,
+    updateLedgerPolicies
   ]);
 
   /**
@@ -695,7 +826,7 @@ export default function Send() {
                     className="w-full"
                     label={sendLabelDraft}
                     placeholder={t('transaction.labelPlaceholder')}
-                    disabled={!labels}
+                    disabled={!labels || isSubmitting}
                     addActionText={t('transaction.addPrivateNote')}
                     helpToggleText={t('transaction.noteHelpToggle')}
                     hideHelpText={t('transaction.noteHelpHide')}
@@ -705,6 +836,18 @@ export default function Send() {
                   />
                 </View>
               </View>
+              {hardwareSignStep && (
+                <View className="rounded-xl border border-primary bg-primary-light px-3 py-2.5 flex-row items-center gap-2.5 mb-2">
+                  <ActivityIndicator size="small" />
+                  <Text className="flex-1 text-sm text-slate-800">
+                    {hardwareSignStep === 'connect'
+                      ? t('hardwareWallet.connectSigner')
+                      : hardwareSignStep === 'registerPolicy'
+                        ? t('hardwareWallet.approveVaultSpendPolicy')
+                        : t('hardwareWallet.approveSendTx')}
+                  </Text>
+                </View>
+              )}
             </View>
           </Modal>
           <AdvancedTransactionOptionsModal

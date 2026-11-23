@@ -20,6 +20,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { networkMapping } from '../lib/network';
 import { useWallet } from '../hooks/useWallet';
 import { computeOutput } from '../lib/vaultDescriptors';
+import {
+  displayHardwareAddress,
+  isHardwareUserRejection
+} from '../lib/hww/hardwareSigner';
 import NoteEditorWithHelp from '../components/NoteEditorWithHelp';
 import {
   AddressScriptPickerModal,
@@ -48,18 +52,23 @@ export default function Receive() {
   }>();
   const [hasCustomReceiveAddress, setHasCustomReceiveAddress] = useState(false);
   const [isAddressPickerVisible, setIsAddressPickerVisible] = useState(false);
+  const [verifyingOnDevice, setVerifyingOnDevice] = useState(false);
+  const [verifiedAddress, setVerifiedAddress] = useState<string>();
 
   const {
     networkId,
     faucetURL,
     accounts,
     labels,
+    signers,
     getReceiveDescriptorWithNextIndex,
     getPreferredAccount,
     fetchOutputHistory,
     setWalletLabelText,
     trackAccount
   } = useWallet();
+  const signer = signers?.[0];
+  const isHardwareWallet = signer !== undefined && signer.type !== 'SOFTWARE';
   if (!networkId)
     throw new Error('ReceiveScreen cannot be called with unset networkId');
   if (!accounts)
@@ -189,6 +198,55 @@ export default function Receive() {
     []
   );
 
+  const onVerifyOnDevice = useCallback(async () => {
+    if (
+      !signer ||
+      signer.type === 'SOFTWARE' ||
+      !receiveDescriptorWithIndex ||
+      !receiveAddress ||
+      verifyingOnDevice
+    )
+      return;
+    setVerifyingOnDevice(true);
+    try {
+      const change: 0 | 1 = receiveDescriptorWithIndex.descriptor.includes(
+        '/1/*'
+      )
+        ? 1
+        : 0;
+      await displayHardwareAddress({
+        signer,
+        network,
+        change,
+        index: receiveDescriptorWithIndex.index
+      });
+      setVerifiedAddress(receiveAddress);
+      toast.show(t('hardwareWallet.addressVerified'), {
+        type: 'success',
+        duration: 3000
+      });
+    } catch (err) {
+      toast.show(
+        isHardwareUserRejection(err)
+          ? t('hardwareWallet.addressVerificationDeclined')
+          : err instanceof Error
+            ? err.message
+            : String(err),
+        { type: 'warning', duration: 4000 }
+      );
+    } finally {
+      setVerifyingOnDevice(false);
+    }
+  }, [
+    network,
+    receiveAddress,
+    receiveDescriptorWithIndex,
+    signer,
+    t,
+    toast,
+    verifyingOnDevice
+  ]);
+
   const canShare = Platform.OS === 'ios' || Platform.OS === 'android';
   const pickerAccount = (receiveDescriptorWithIndex?.descriptor.replace(
     /\/1\/\*/g,
@@ -241,14 +299,38 @@ export default function Receive() {
               {t('receive.copyAddress')}
             </Button>
           )}
-          <Button
-            mode="text"
-            containerClassName="self-center !min-w-0"
-            textClassName="!text-xs"
-            onPress={() => setIsAddressPickerVisible(true)}
-          >
-            {t('receive.advancedAddressOptions')}
-          </Button>
+          {isHardwareWallet ? (
+            <View className="items-center gap-2">
+              <Button
+                testID="verify-address-on-device"
+                mode="secondary"
+                loading={verifyingOnDevice}
+                disabled={verifyingOnDevice}
+                onPress={onVerifyOnDevice}
+              >
+                {t('hardwareWallet.verifyAddressOnDevice')}
+              </Button>
+              {verifyingOnDevice && (
+                <Text className="text-xs text-center text-primary">
+                  {t('hardwareWallet.verifyAddressHint')}
+                </Text>
+              )}
+              {!verifyingOnDevice && verifiedAddress === receiveAddress && (
+                <Text className="text-xs text-center text-green-700 font-medium">
+                  {t('hardwareWallet.addressVerified')}
+                </Text>
+              )}
+            </View>
+          ) : (
+            <Button
+              mode="text"
+              containerClassName="self-center !min-w-0"
+              textClassName="!text-xs"
+              onPress={() => setIsAddressPickerVisible(true)}
+            >
+              {t('receive.advancedAddressOptions')}
+            </Button>
+          )}
         </View>
 
         <AddressScriptPickerModal
