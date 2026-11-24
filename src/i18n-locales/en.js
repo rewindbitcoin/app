@@ -118,8 +118,10 @@ export default {
       'Compare and confirm the address displayed on your device.',
     addressVerified: 'Address verified on device',
     addressVerificationDeclined: 'Address verification was declined on device.',
-    recoverVaultsHint:
-      'Need to restore existing vaults from the blockchain using your Ledger?',
+    recoverVaultsDetected_one:
+      'Found {{count}} encrypted vault on the blockchain. Connect your Ledger to decrypt and restore it.',
+    recoverVaultsDetected_other:
+      'Found {{count}} encrypted vaults on the blockchain. Connect your Ledger to decrypt and restore them.',
     recoverVaultsButton: 'Recover vaults',
     scanningVaults: 'Scanning blockchain for encrypted vaults...',
     recoverVaultsSuccess_one: 'Recovered {{count}} vault from the blockchain.',

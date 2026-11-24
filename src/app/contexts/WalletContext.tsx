@@ -81,6 +81,7 @@ import {
   parseVaultIndex
 } from '../lib/rewindPaths';
 import {
+  countUnrecoveredOnChainBackups,
   createOnChainBackupTx,
   fetchOnChainVaults,
   getOnChainBackupDescriptor,
@@ -365,6 +366,7 @@ export type WalletContextType = {
     prebuiltBackupTxHex?: string
   ) => Promise<{ backupTxHex: string }>;
   updateLedgerPolicies: (policies: LedgerPolicyReceipt[]) => Promise<void>;
+  unrecoveredHardwareVaultsCount: number;
   recoverHardwareVaults: (options?: {
     onStep?: (step: 'connect' | 'recoverySecret' | 'scanning') => void;
   }) => Promise<{ recoveredCount: number; addedCount: number }>;
@@ -458,6 +460,11 @@ const WalletProviderRaw = ({
     setSyncingBlockchain,
     clearSynchingBlockchain
   ] = useWalletState<boolean>();
+  const [
+    walletsUnrecoveredHardwareVaultsCount,
+    setUnrecoveredHardwareVaultsCount,
+    clearUnrecoveredHardwareVaultsCount
+  ] = useWalletState<number>();
 
   const { btcFiat, updateBtcFiat } = useBtcFiat();
 
@@ -1995,6 +2002,7 @@ const WalletProviderRaw = ({
         clearUtxosData(activeWallet.walletId);
         clearHistoryData(activeWallet.walletId);
         clearSynchingBlockchain(activeWallet.walletId);
+        clearUnrecoveredHardwareVaultsCount(activeWallet.walletId);
         clearNewSigners(activeWallet.walletId);
         clearSignersCipherKey(activeWallet.walletId);
         clearDataCipherKey(activeWallet.walletId);
@@ -2021,6 +2029,7 @@ const WalletProviderRaw = ({
     clearUtxosData,
     clearHistoryData,
     clearSynchingBlockchain,
+    clearUnrecoveredHardwareVaultsCount,
     clearNewSigners,
     clearSignersCipherKey,
     clearDataCipherKey
@@ -2848,8 +2857,32 @@ const WalletProviderRaw = ({
         );
         const firstOnChainBackupIndexToCheck =
           highestKnownOnChainVaultIndex + 1;
-        // Hardware wallets never cache the recovery secret, so on-chain
-        // recovery is triggered explicitly by the user with the device connected.
+        // Hardware wallets never cache the recovery secret: do a watch-only
+        // check on `m/84'/c'/1073'/1/*` to detect encrypted on-chain backups
+        // not yet restored locally, so the UI prompts decryption only when needed.
+        if (signer.type !== 'SOFTWARE') {
+          const { result: unrecoveredCount } = await netRequestRef.current({
+            id: 'unrecoveredHardwareVaults',
+            whenToastErrors,
+            requirements: { explorerReachable: true },
+            func: () =>
+              countUnrecoveredOnChainBackups({
+                discovery,
+                signer,
+                networkId: activeWallet.networkId,
+                knownVaults: updatedVaultsAfterP2P
+              })
+          });
+          if (activeWallet.walletId !== walletIdRef.current) {
+            setSyncingBlockchain(activeWallet.walletId, false);
+            return;
+          }
+          if (unrecoveredCount !== undefined)
+            setUnrecoveredHardwareVaultsCount(
+              activeWallet.walletId,
+              unrecoveredCount
+            );
+        }
         const { result: onChainVaults } =
           signer.type === 'SOFTWARE'
             ? await netRequestRef.current({
@@ -3133,6 +3166,7 @@ const WalletProviderRaw = ({
     setUtxosHistoryExport,
     persistAccounts,
     setSyncingBlockchain,
+    setUnrecoveredHardwareVaultsCount,
     activeWallet?.walletId,
     accounts,
     t,
@@ -3313,6 +3347,7 @@ const WalletProviderRaw = ({
         });
         await Promise.all(stateUpdatePromises);
       }
+      setUnrecoveredHardwareVaultsCount(activeWallet.walletId, 0);
 
       return { recoveredCount, addedCount };
     },
@@ -3321,6 +3356,7 @@ const WalletProviderRaw = ({
       activeWallet,
       discovery,
       gapLimit,
+      setUnrecoveredHardwareVaultsCount,
       setUtxosHistoryExport,
       setVaults,
       setVaultsStatuses,
@@ -3555,6 +3591,10 @@ const WalletProviderRaw = ({
     historyData: activeWallet && walletsHistoryData[activeWallet.walletId],
     pushVaultRegisterWTAndUpdateStates,
     updateLedgerPolicies,
+    unrecoveredHardwareVaultsCount:
+      (activeWallet &&
+        walletsUnrecoveredHardwareVaultsCount[activeWallet.walletId]) ||
+      0,
     recoverHardwareVaults,
     txPushAndUpdateStates,
     syncBlockchain,

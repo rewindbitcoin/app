@@ -115,8 +115,10 @@ export default {
     addressVerified: 'Dirección verificada en el dispositivo',
     addressVerificationDeclined:
       'Se rechazó la verificación de la dirección en el dispositivo.',
-    recoverVaultsHint:
-      '¿Necesitas restaurar bóvedas existentes de la cadena usando tu Ledger?',
+    recoverVaultsDetected_one:
+      'Se encontró {{count}} bóveda cifrada en la cadena. Conecta tu Ledger para descifrarla y restaurarla.',
+    recoverVaultsDetected_other:
+      'Se encontraron {{count}} bóvedas cifradas en la cadena. Conecta tu Ledger para descifrarlas y restaurarlas.',
     recoverVaultsButton: 'Recuperar bóvedas',
     scanningVaults: 'Buscando bóvedas cifradas en la cadena...',
     recoverVaultsSuccess_one: 'Se recuperó {{count}} bóveda de la cadena.',

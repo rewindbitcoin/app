@@ -136,6 +136,7 @@ const WalletHomeScreen = () => {
     watchtowerAPI,
     setVaultNotificationAcknowledged,
     syncWatchtowerRegistration,
+    unrecoveredHardwareVaultsCount,
     recoverHardwareVaults,
     pushToken,
     setPushToken
@@ -695,30 +696,36 @@ const WalletHomeScreen = () => {
               marginBottom: walletButtonsHeight + insets.bottom + 8 * 4
             }}
           >
-            {isHardwareWallet && discoveryReady && explorerReachable && (
-              <View className="mb-4 rounded-2xl bg-white px-4 py-3 gap-2 android:elevation ios:shadow web:shadow">
-                <View className="flex-row flex-wrap items-center justify-between gap-2">
-                  <Text className="text-sm text-slate-600 flex-1">
-                    {hardwareRecoveryStep === 'connect'
-                      ? t('hardwareWallet.connectSigner')
-                      : hardwareRecoveryStep === 'recoverySecret'
-                        ? t('hardwareWallet.approveRecoverySecret')
-                        : hardwareRecoveryStep === 'scanning'
-                          ? t('hardwareWallet.scanningVaults')
-                          : t('hardwareWallet.recoverVaultsHint')}
-                  </Text>
-                  <Button
-                    testID="recover-hardware-vaults"
-                    mode="secondary"
-                    loading={hardwareRecoveryStep !== 'idle'}
-                    disabled={hardwareRecoveryStep !== 'idle'}
-                    onPress={handleRecoverHardwareVaults}
-                  >
-                    {t('hardwareWallet.recoverVaultsButton')}
-                  </Button>
+            {isHardwareWallet &&
+              (unrecoveredHardwareVaultsCount > 0 ||
+                hardwareRecoveryStep !== 'idle') &&
+              discoveryReady &&
+              explorerReachable && (
+                <View className="mb-4 rounded-2xl bg-white px-4 py-3 gap-2 android:elevation ios:shadow web:shadow">
+                  <View className="flex-row flex-wrap items-center justify-between gap-2">
+                    <Text className="text-sm text-slate-600 flex-1">
+                      {hardwareRecoveryStep === 'connect'
+                        ? t('hardwareWallet.connectSigner')
+                        : hardwareRecoveryStep === 'recoverySecret'
+                          ? t('hardwareWallet.approveRecoverySecret')
+                          : hardwareRecoveryStep === 'scanning'
+                            ? t('hardwareWallet.scanningVaults')
+                            : t('hardwareWallet.recoverVaultsDetected', {
+                                count: unrecoveredHardwareVaultsCount
+                              })}
+                    </Text>
+                    <Button
+                      testID="recover-hardware-vaults"
+                      mode="secondary"
+                      loading={hardwareRecoveryStep !== 'idle'}
+                      disabled={hardwareRecoveryStep !== 'idle'}
+                      onPress={handleRecoverHardwareVaults}
+                    >
+                      {t('hardwareWallet.recoverVaultsButton')}
+                    </Button>
+                  </View>
                 </View>
-              </View>
-            )}
+              )}
             {vaults && vaultsStatuses ? (
               <Vaults
                 onTemporaryRescueWalletChange={onTemporaryRescueWalletChange}

@@ -1425,6 +1425,70 @@ const fetchOnChainVault = async ({
 };
 
 /**
+ * Watch-only scan of the deterministic on-chain backup branch
+ * (`m/84'/coin_type'/1073'/1/*`) that counts encrypted `REW\x01` vault
+ * backups not yet present in `knownVaults`, without needing the recovery
+ * secret or a connected hardware device.
+ */
+export const countUnrecoveredOnChainBackups = async ({
+  discovery,
+  signer,
+  networkId,
+  knownVaults
+}: {
+  discovery: DiscoveryInstance;
+  signer: Signer;
+  networkId: NetworkId;
+  knownVaults: Vaults;
+}): Promise<number> => {
+  const network = networkMapping[networkId];
+  const descriptor = getOnChainBackupDescriptor({
+    signer,
+    network,
+    index: '*'
+  });
+  await discovery.fetch({ descriptor, gapLimit: 1 });
+  const nextIndex = discovery.getNextIndex({ descriptor });
+  if (nextIndex === 0) return 0;
+
+  const { Output } = ensureDescriptorsFactoryInstance();
+  let unrecoveredCount = 0;
+  for (let index = 0; index < nextIndex; index++) {
+    const { vaultId } = getVaultIdentity({ signer, networkId, index });
+    if (knownVaults[vaultId]) continue;
+
+    const history = discovery.getHistory({ descriptor, index }) as Array<{
+      txHex: TxHex;
+    }>;
+    if (!history.length) continue;
+
+    const backupScript = new Output({
+      descriptor,
+      index,
+      network
+    }).getScriptPubKey();
+    const hasEncryptedBackup = history.some(candidate => {
+      const { tx: candidateVaultTx, txId: candidateVaultTxId } =
+        transactionFromHex(candidate.txHex);
+      const backupVout = findVoutByScript(candidateVaultTx, backupScript);
+      if (backupVout < 0) return false;
+      const backupTxHex = history.find(({ txHex }) =>
+        txSpendsOutpoint(txHex, candidateVaultTxId, backupVout)
+      )?.txHex;
+      if (!backupTxHex) return false;
+      try {
+        const payload = extractOpReturnPayload(backupTxHex);
+        return Boolean(payload && startsWithRewHeader(payload));
+      } catch {
+        return false;
+      }
+    });
+    if (hasEncryptedBackup) unrecoveredCount++;
+  }
+  return unrecoveredCount;
+};
+
+/**
  * Scans deterministic backup indexes and returns every vault that can be
  * restored from on-chain backup transactions.
  */

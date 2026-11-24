@@ -19,6 +19,7 @@ import { toHex } from 'uint8array-tools';
 
 import { fixtures } from './fixtutres';
 import {
+  countUnrecoveredOnChainBackups,
   createOnChainBackupTx,
   extractOpReturnPayload,
   fetchOnChainVaults,
@@ -682,6 +683,68 @@ describe('unified Rewind2 HWW + software protocol, AEAD backup, CPFP and delayed
     } as unknown as DiscoveryInstance;
 
     try {
+      // Watch-only detection sees the unrecovered encrypted backup without any secret!
+      const watchOnlyDiscovery = {
+        fetch: jest.fn(async () => undefined),
+        getNextIndex: jest.fn(() => vaultIndex + 1),
+        getHistory: discovery.getHistory,
+        getExplorer: () => explorer
+      } as unknown as DiscoveryInstance;
+      await expect(
+        countUnrecoveredOnChainBackups({
+          discovery: watchOnlyDiscovery,
+          signer: hardwareSigner,
+          networkId,
+          knownVaults: {}
+        })
+      ).resolves.toBe(1);
+
+      // Once present locally in knownVaults, watch-only detection reports 0
+      await expect(
+        countUnrecoveredOnChainBackups({
+          discovery: watchOnlyDiscovery,
+          signer: hardwareSigner,
+          networkId,
+          knownVaults: { [vault.vaultId]: vault }
+        })
+      ).resolves.toBe(0);
+
+      // Empty chain reports 0 without false positives
+      const emptyDiscovery = {
+        fetch: jest.fn(async () => undefined),
+        getNextIndex: jest.fn(() => 0),
+        getHistory: jest.fn(() => []),
+        getExplorer: () => explorer
+      } as unknown as DiscoveryInstance;
+      await expect(
+        countUnrecoveredOnChainBackups({
+          discovery: emptyDiscovery,
+          signer: hardwareSigner,
+          networkId,
+          knownVaults: {}
+        })
+      ).resolves.toBe(0);
+
+      // Stray non-REW tx at a backup address does not trigger a false positive
+      const strayDiscovery = {
+        fetch: jest.fn(async () => undefined),
+        getNextIndex: jest.fn(() => vaultIndex + 1),
+        getHistory: jest.fn(({ index }: { index?: number }) =>
+          index === vaultIndex
+            ? [{ txHex: vault.vaultTxHex, blockHeight: 1, irreversible: true }]
+            : []
+        ),
+        getExplorer: () => explorer
+      } as unknown as DiscoveryInstance;
+      await expect(
+        countUnrecoveredOnChainBackups({
+          discovery: strayDiscovery,
+          signer: hardwareSigner,
+          networkId,
+          knownVaults: {}
+        })
+      ).resolves.toBe(0);
+
       const hwRestored = await fetchOnChainVaults({
         discovery,
         signer: hardwareSigner,
