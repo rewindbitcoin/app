@@ -44,38 +44,46 @@ export type LedgerPolicyReceipt = {
   policyHmac: string;
 };
 
-export type Signer = {
+export type HardwareSignerBase = {
   masterFingerprint: string;
   signerName?: string;
-  /**
-   * Public standard BIP84 reserve/backup account root: `[fp/84'/c'/N']xpub`.
-   * `/0/<i>` holds per-vault trigger fee reserves; `/1/<i>` holds on-chain
-   * backup outputs (`REW\x01`).
-   *
-   * - Primary software and HWW signers use the first free standard BIP84
-   *   account `N >= 1` (typically `1'`), or whichever `N >= 1` already has a
-   *   `REW\x01` backup at `/1/0`.
-   * - A dedicated auxiliary software reserve wallet (e.g. for BitBox02) uses
-   *   its standard account `0'` (`[auxFp/84'/c'/0']auxXpub`) with the exact
-   *   same derivation and discovery helpers.
-   */
-  reserveKeyRoot?: string;
-} & (
-  | { type: typeof SOFTWARE; mnemonic?: string }
+  // Public receiving descriptor (`wpkh([fp/84'/c'/N']xpub/0/*)`).
+  account: Account;
+  // Public BIP84 reserve/backup account root (`[fp/84'/c'/N']xpub`, N >= 1
+  // on primary devices, or `[auxFp/84'/c'/0']auxXpub` for an auxiliary
+  // software reserve wallet).
+  reserveKeyRoot: string;
+  // Public BIP48 P2WSH vault policy root (`[fp/48'/c'/0'/2']xpub`).
+  vaultPolicyKeyRoot: string;
+  mnemonic?: never;
+};
+
+export type Signer =
   | {
+      type: typeof SOFTWARE;
+      masterFingerprint: string;
+      signerName?: string;
+      /**
+       * Public standard BIP84 reserve/backup account root: `[fp/84'/c'/N']xpub`.
+       * `/0/<i>` holds per-vault trigger fee reserves; `/1/<i>` holds on-chain
+       * backup outputs (`REW\x01`).
+       *
+       * - Primary software signers use the first free standard BIP84 account
+       *   `N >= 1` (typically `1'`), or whichever `N >= 1` already has a
+       *   `REW\x01` backup at `/1/0`.
+       * - A dedicated auxiliary software reserve wallet (e.g. for BitBox02)
+       *   uses its standard account `0'` (`[auxFp/84'/c'/0']auxXpub`) with the
+       *   exact same derivation and discovery helpers.
+       */
+      reserveKeyRoot?: string;
+      mnemonic?: string;
+    }
+  | (HardwareSignerBase & {
       type: typeof LEDGER;
-      // Public receiving descriptor (`wpkh([fp/84'/c'/0']xpub/0/*)`).
-      account: Account;
-      // Public BIP84 reserve/backup account root (`[fp/84'/c'/N']xpub`, N >= 1).
-      reserveKeyRoot: string;
-      // Public BIP48 P2WSH vault policy root (`[fp/48'/c'/0'/2']xpub`).
-      vaultPolicyKeyRoot: string;
       // Cached public Ledger policy registration receipts (HMACs) for
       // `Rewind Vault` Miniscript spends. Never a secret.
       ledgerPolicies: LedgerPolicyReceipt[];
-      mnemonic?: never;
-    }
-);
+    });
 
 export type HardwareSigner = Extract<Signer, { account: Account }>;
 

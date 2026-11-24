@@ -83,8 +83,8 @@ export default {
     software: 'Software wallet',
     ledger: 'Ledger (Speculos)',
     setupDescription:
-      'Add or recover your Native SegWit account from your Ledger. Rewind keeps vault fee reserves in a separate standard SegWit account so they remain recoverable in any standard Bitcoin wallet. Only public account data is saved.',
-    connect: 'Connect Ledger',
+      'Add or recover your Native SegWit account from your hardware wallet. Rewind keeps vault fee reserves in a separate standard SegWit account so they remain recoverable in any standard Bitcoin wallet. Only public account data is saved.',
+    connect: 'Connect {{device}}',
     accountReady: 'Account ready',
     openWallet: 'Open wallet',
     discoveringReserveAccount:
@@ -108,7 +108,7 @@ export default {
     verifyingBackup:
       'Verifying that the encrypted backup reproduces your vault before broadcasting...',
     createVaultIntro:
-      'Review your vault details. Your Ledger will approve the recovery key, funding transaction, and encrypted on-chain backup before anything is broadcast.',
+      'Review your vault details. Your hardware wallet will approve the recovery key, funding transaction, and encrypted on-chain backup before anything is broadcast.',
     signAndCreateVault: 'Sign & Create Vault',
     retryBroadcast: 'Retry Broadcast',
     broadcastRetryHint:
@@ -125,9 +125,9 @@ export default {
     addressVerified: 'Address verified on device',
     addressVerificationDeclined: 'Address verification was declined on device.',
     recoverVaultsDetected_one:
-      'Found {{count}} encrypted vault on the blockchain. Connect your Ledger to decrypt and restore it.',
+      'Found {{count}} encrypted vault on the blockchain. Connect your hardware wallet to decrypt and restore it.',
     recoverVaultsDetected_other:
-      'Found {{count}} encrypted vaults on the blockchain. Connect your Ledger to decrypt and restore them.',
+      'Found {{count}} encrypted vaults on the blockchain. Connect your hardware wallet to decrypt and restore them.',
     recoverVaultsButton: 'Recover vaults',
     scanningVaults: 'Scanning blockchain for encrypted vaults...',
     recoverVaultsSuccess_one: 'Recovered {{count}} vault from the blockchain.',

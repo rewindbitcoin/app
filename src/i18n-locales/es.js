@@ -79,8 +79,8 @@ export default {
     software: 'Billetera software',
     ledger: 'Ledger (Speculos)',
     setupDescription:
-      'Añade o recupera tu cuenta SegWit nativa desde tu Ledger. Rewind guarda las reservas de comisión de tus bóvedas en una cuenta SegWit estándar separada para que sigan siendo recuperables en cualquier billetera Bitcoin estándar. Solo se guardan datos públicos.',
-    connect: 'Conectar Ledger',
+      'Añade o recupera tu cuenta SegWit nativa desde tu billetera hardware. Rewind guarda las reservas de comisión de tus bóvedas en una cuenta SegWit estándar separada para que sigan siendo recuperables en cualquier billetera Bitcoin estándar. Solo se guardan datos públicos.',
+    connect: 'Conectar {{device}}',
     accountReady: 'Cuenta lista',
     openWallet: 'Abrir billetera',
     discoveringReserveAccount:
@@ -104,7 +104,7 @@ export default {
     verifyingBackup:
       'Verificando que la copia cifrada reconstruye la bóveda antes de transmitir...',
     createVaultIntro:
-      'Revisa los detalles de la bóveda. Tu Ledger aprobará la clave de recuperación, la transacción de financiación y la copia cifrada en cadena antes de transmitir nada.',
+      'Revisa los detalles de la bóveda. Tu billetera hardware aprobará la clave de recuperación, la transacción de financiación y la copia cifrada en cadena antes de transmitir nada.',
     signAndCreateVault: 'Firmar y Crear Bóveda',
     retryBroadcast: 'Reintentar Envío',
     broadcastRetryHint:
@@ -122,9 +122,9 @@ export default {
     addressVerificationDeclined:
       'Se rechazó la verificación de la dirección en el dispositivo.',
     recoverVaultsDetected_one:
-      'Se encontró {{count}} bóveda cifrada en la cadena. Conecta tu Ledger para descifrarla y restaurarla.',
+      'Se encontró {{count}} bóveda cifrada en la cadena. Conecta tu billetera hardware para descifrarla y restaurarla.',
     recoverVaultsDetected_other:
-      'Se encontraron {{count}} bóvedas cifradas en la cadena. Conecta tu Ledger para descifrarlas y restaurarlas.',
+      'Se encontraron {{count}} bóvedas cifradas en la cadena. Conecta tu billetera hardware para descifrarlas y restaurarlas.',
     recoverVaultsButton: 'Recuperar bóvedas',
     scanningVaults: 'Buscando bóvedas cifradas en la cadena...',
     recoverVaultsSuccess_one: 'Se recuperó {{count}} bóveda de la cadena.',

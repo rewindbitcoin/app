@@ -14,18 +14,15 @@ import * as ledger from '@bitcoinerlab/descriptors/ledger';
 import { LEDGER, type LedgerPolicyReceipt, type Signer } from '../wallets';
 import type { NetworkId } from '../network';
 import { ensureDescriptorsFactoryInstance } from '../descriptorsFactory';
-import {
-  DEFAULT_PRIMARY_RESERVE_ACCOUNT,
-  getRecoverySecretOriginPath,
-  getReserveAccountPath,
-  getVaultPolicyOriginPath
-} from '../rewindPaths';
-import {
-  resolveHardwareAccountSelection,
-  type DiscoveredHardwareAccountsResult
-} from '../backup/onchain';
-import { getReserveAccountExternalDescriptor } from '../backup/reserveAccount';
+import { getRecoverySecretOriginPath } from '../rewindPaths';
+import type { DiscoveredHardwareAccountsResult } from '../backup/onchain';
 import { deriveRecoverySecretFromXpub } from '../backup/recoverySecret';
+import {
+  readHardwareOnboardingProfile,
+  resolveHardwareOnboardingSelection,
+  type HardwareOnboardingProfile,
+  type HardwareOnboardingStep
+} from './onboarding';
 
 export type LedgerSigner = Extract<Signer, { type: typeof LEDGER }>;
 
@@ -182,12 +179,7 @@ export async function withLedgerSession<T>(
   }
 }
 
-export type LedgerOnboardingProfile = {
-  masterFingerprint: string;
-  vaultPolicyKeyRoot: string;
-  discoveryResult: DiscoveredHardwareAccountsResult;
-  offlineFallback: boolean;
-};
+export type LedgerOnboardingProfile = HardwareOnboardingProfile;
 
 /**
  * Builds the final watch-only `LedgerSigner` for the account chosen by the
@@ -197,21 +189,26 @@ export function buildLedgerSignerFromSelection({
   profile,
   selectedAccount
 }: {
-  profile: LedgerOnboardingProfile;
+  profile: HardwareOnboardingProfile;
   selectedAccount: number;
 }): { signer: LedgerSigner; reserveAccountIndex: number } {
-  const { account, reserveKeyRoot, reserveAccountIndex } =
-    resolveHardwareAccountSelection({
-      discoveryResult: profile.discoveryResult,
-      selectedAccount
-    });
+  const {
+    masterFingerprint,
+    vaultPolicyKeyRoot,
+    account,
+    reserveKeyRoot,
+    reserveAccountIndex
+  } = resolveHardwareOnboardingSelection({
+    profile,
+    selectedAccount
+  });
   return {
     signer: {
       type: LEDGER,
-      masterFingerprint: profile.masterFingerprint,
+      masterFingerprint,
       account,
       reserveKeyRoot,
-      vaultPolicyKeyRoot: profile.vaultPolicyKeyRoot,
+      vaultPolicyKeyRoot,
       ledgerPolicies: []
     },
     reserveAccountIndex
@@ -238,80 +235,26 @@ export async function readLedgerOnboardingProfile({
   discoverAccounts?: (
     getAccountKeyRoot: (account: number) => Promise<string>
   ) => Promise<DiscoveredHardwareAccountsResult>;
-  onStep?: (step: 'connect' | 'discoverAccounts') => void;
-}): Promise<LedgerOnboardingProfile> {
+  onStep?: (step: HardwareOnboardingStep) => void;
+}): Promise<HardwareOnboardingProfile> {
   onStep?.('connect');
-  return withLedgerSession({ transport, network, device }, async session => {
-    const masterFingerprint = (
-      await session.client.getMasterFingerprint()
-    ).toLowerCase();
-    session.store.masterFingerprint = masterFingerprint;
-
-    const policyOriginPath = getVaultPolicyOriginPath(network);
-    const policyXpub: string = await ledger.getXpub({
-      session,
-      originPath: policyOriginPath
-    });
-    const vaultPolicyKeyRoot = `[${masterFingerprint}${policyOriginPath}]${policyXpub}`;
-
-    const getAccountKeyRoot = async (accountIndex: number) => {
-      const originPath = getReserveAccountPath(network, accountIndex);
-      const xpub: string = await ledger.getXpub({
-        session,
-        originPath
-      });
-      return `[${masterFingerprint}${originPath}]${xpub}`;
-    };
-
-    onStep?.('discoverAccounts');
-    if (discoverAccounts) {
-      try {
-        const discoveryResult = await discoverAccounts(getAccountKeyRoot);
-        if (discoveryResult.accounts.length > 0) {
-          return {
-            masterFingerprint,
-            vaultPolicyKeyRoot,
-            discoveryResult,
-            offlineFallback: false
-          };
-        }
-      } catch (err) {
-        console.warn(
-          'Could not scan blockchain for Ledger accounts; falling back to default account 0 and reserve 1',
-          err
-        );
-      }
-    }
-
-    const keyRoot0 = await getAccountKeyRoot(0);
-    const keyRoot1 = await getAccountKeyRoot(DEFAULT_PRIMARY_RESERVE_ACCOUNT);
-    return {
-      masterFingerprint,
-      vaultPolicyKeyRoot,
-      discoveryResult: {
-        accounts: [
-          {
-            account: 0,
-            path: `m${getReserveAccountPath(network, 0)}`,
-            keyRoot: keyRoot0,
-            externalDescriptor: getReserveAccountExternalDescriptor(keyRoot0),
-            role: 'empty',
-            balance: 0
-          }
-        ],
-        multipleReserveAccountsDetected: false,
-        fallbackReserveForNewAccount: {
-          account: DEFAULT_PRIMARY_RESERVE_ACCOUNT,
-          path: `m${getReserveAccountPath(network, DEFAULT_PRIMARY_RESERVE_ACCOUNT)}`,
-          keyRoot: keyRoot1,
-          externalDescriptor: getReserveAccountExternalDescriptor(keyRoot1),
-          role: 'empty',
-          balance: 0
-        }
+  return withLedgerSession({ transport, network, device }, async session =>
+    readHardwareOnboardingProfile({
+      network,
+      reader: {
+        getMasterFingerprint: async () => {
+          const masterFingerprint = (
+            await session.client.getMasterFingerprint()
+          ).toLowerCase();
+          session.store.masterFingerprint = masterFingerprint;
+          return masterFingerprint;
+        },
+        getXpub: originPath => ledger.getXpub({ session, originPath })
       },
-      offlineFallback: true
-    };
-  });
+      ...(discoverAccounts ? { discoverAccounts } : {}),
+      ...(onStep ? { onStep } : {})
+    })
+  );
 }
 
 /**
@@ -328,7 +271,7 @@ export async function readLedgerWalletProfile({
   discoverAccounts?: (
     getAccountKeyRoot: (account: number) => Promise<string>
   ) => Promise<DiscoveredHardwareAccountsResult>;
-  onStep?: (step: 'connect' | 'discoverAccounts') => void;
+  onStep?: (step: HardwareOnboardingStep) => void;
 }): Promise<LedgerSigner> {
   const profile = await readLedgerOnboardingProfile({
     transport,

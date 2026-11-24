@@ -406,9 +406,19 @@ The flow reads the public watch-only profile from the Ledger device **silently
     recoverable in any standard BIP84 wallet (Ledger Live, Sparrow, Electrum)
     from the seed alone if the user stops using Rewind.
 - Future hardware signers that cannot sign P2A or v3 fee children (such as
-  BitBox02) can pair with a dedicated auxiliary software wallet that uses its
-  own standard BIP84 account `0'` (`m/84'/coin_type'/0'`) through the exact same
-  `reserveKeyRoot` derivation, backup, and discovery primitives.
+  BitBox02 while [bitbox02-firmware#2213](https://github.com/BitBoxSwiss/bitbox02-firmware/issues/2213)
+  remains open) can pair with a dedicated auxiliary software wallet that uses
+  its own standard BIP84 account `0'` (`m/84'/coin_type'/0'`) through the exact
+  same `reserveKeyRoot` derivation, backup, and discovery primitives.
+- Vendor-agnostic onboarding and multi-account selection live in
+  `src/app/lib/hww/onboarding.ts` (`readHardwareOnboardingProfile`,
+  `resolveHardwareOnboardingSelection`), `src/app/components/HardwareWalletSetup.tsx`,
+  and `HardwareSignerBase` in `src/app/lib/wallets.ts`. Device adapters only
+  supply `{ getMasterFingerprint, getXpub }`, `buildWalletSigners`, and an
+  optional `reserveMode: 'same-device' | 'external-aux'` (`'external-aux'` skips
+  allocating an extra reserve account on the hardware device when paired with an
+  auxiliary software wallet). `SpeculosWalletSetup.tsx` is a thin dev-only
+  wrapper over `HardwareWalletSetup.tsx`.
 - Public registration receipts (`policyId` + `policyHmac`) are cached on the
   watch-only `Signer` (`ledgerPolicies`) solely for `Rewind Vault` Miniscript
   spends; the recovery secret path `m/1073'/coin_type'/2'` is never cached or

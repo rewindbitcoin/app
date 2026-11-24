@@ -23,6 +23,14 @@ import {
 } from '../backup/onchain';
 import { wipeBytes } from '../backup/recoverySecret';
 
+export {
+  readHardwareOnboardingProfile,
+  resolveHardwareOnboardingSelection,
+  type HardwareOnboardingProfile,
+  type HardwareOnboardingReader,
+  type HardwareOnboardingStep
+} from './onboarding';
+
 export type HardwareVaultCreationStep =
   | 'connect'
   | 'recoverySecret'

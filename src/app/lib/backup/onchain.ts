@@ -1471,6 +1471,8 @@ export type DiscoveredHardwareAccount = {
   balance: number;
 };
 
+export type HardwareReserveMode = 'same-device' | 'external-aux';
+
 export type DiscoveredHardwareAccountsResult = {
   /** Standard BIP84 accounts (`0', 1', ...`) up through the first empty account. */
   accounts: DiscoveredHardwareAccount[];
@@ -1482,6 +1484,7 @@ export type DiscoveredHardwareAccountsResult = {
    * Extra empty standard account right after `accounts[last]`, pre-read silently
    * while the device is connected so choosing `+ New account` (or an empty `0'`)
    * has its dedicated reserve account immediately without reconnecting.
+   * Only populated in `'same-device'` reserve mode.
    */
   fallbackReserveForNewAccount?: DiscoveredHardwareAccount;
 };
@@ -1489,19 +1492,25 @@ export type DiscoveredHardwareAccountsResult = {
 /**
  * Walks standard BIP84 accounts (`0', 1', 2', ...`) silently up through the
  * first empty account, classifying each account as a user account (with its
- * balance), an existing Rewind reserve account (`REW\x01` at `/1/0`), or the
- * first empty account.
+ * balance), an existing Rewind reserve account (`REW\x01` at `/1/0`, in
+ * `'same-device'` mode), or the first empty account.
+ *
+ * In `'external-aux'` mode (e.g. a BitBox02 paired with an auxiliary software
+ * reserve wallet at `m/84'/c'/0'`), no device account is reserved or probed
+ * past the first empty account.
  */
 export const discoverHardwareStandardAccounts = async ({
   discovery,
   getAccountKeyRoot,
   network,
+  reserveMode = 'same-device',
   maxAccount = MAX_STANDARD_RESERVE_ACCOUNT,
   gapLimit = 20
 }: {
   discovery: DiscoveryInstance;
   getAccountKeyRoot: (account: number) => Promise<string> | string;
   network: Network;
+  reserveMode?: HardwareReserveMode;
   maxAccount?: number;
   gapLimit?: number;
 }): Promise<DiscoveredHardwareAccountsResult> => {
@@ -1516,7 +1525,7 @@ export const discoverHardwareStandardAccounts = async ({
     const externalDescriptor = getReserveAccountExternalDescriptor(keyRoot);
     const internalDescriptor = `wpkh(${keyRoot}/1/*)`;
 
-    if (account >= 1) {
+    if (reserveMode === 'same-device' && account >= 1) {
       await discovery.fetch({ descriptor: internalDescriptor, index: 0 });
       const internalHistory0 = discovery.getHistory({
         descriptor: internalDescriptor,
@@ -1563,7 +1572,11 @@ export const discoverHardwareStandardAccounts = async ({
         role: 'empty',
         balance: 0
       });
-      if (!existingReserveAccount && account + 1 <= maxAccount) {
+      if (
+        reserveMode === 'same-device' &&
+        !existingReserveAccount &&
+        account + 1 <= maxAccount
+      ) {
         const nextAccount = account + 1;
         const nextKeyRoot = await getAccountKeyRoot(nextAccount);
         fallbackReserveForNewAccount = {
@@ -1604,13 +1617,19 @@ export const discoverHardwareStandardAccounts = async ({
  * a user's chosen account from `discoverHardwareStandardAccounts`, ensuring the
  * primary account and reserve account never collide and reserve accounts cannot
  * be selected as primary hot accounts.
+ *
+ * When `externalReserve` is provided (e.g. an auxiliary software reserve wallet
+ * at `m/84'/c'/0'` for BitBox02), it is paired with the chosen primary account
+ * instead of allocating a reserve account on the hardware device itself.
  */
 export const resolveHardwareAccountSelection = ({
   discoveryResult,
-  selectedAccount
+  selectedAccount,
+  externalReserve
 }: {
   discoveryResult: DiscoveredHardwareAccountsResult;
   selectedAccount: number;
+  externalReserve?: { keyRoot: string; account: number } | undefined;
 }): {
   account: Account;
   reserveKeyRoot: string;
@@ -1625,6 +1644,16 @@ export const resolveHardwareAccountSelection = ({
     throw new Error(
       `Account ${selectedAccount} is reserved for Rewind vault fee reserves`
     );
+
+  if (externalReserve) {
+    if (externalReserve.keyRoot === chosen.keyRoot)
+      throw new Error('Primary account and reserve account cannot be the same');
+    return {
+      account: chosen.externalDescriptor,
+      reserveKeyRoot: externalReserve.keyRoot,
+      reserveAccountIndex: externalReserve.account
+    };
+  }
 
   const reserve =
     discoveryResult.existingReserveAccount ??

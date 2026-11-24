@@ -33,6 +33,10 @@ import {
   getReserveKeyRootFromMnemonic
 } from '../dist/src/app/lib/backup/reserveAccount';
 import {
+  readHardwareOnboardingProfile,
+  resolveHardwareOnboardingSelection
+} from '../dist/src/app/lib/hww/onboarding';
+import {
   getBackupPayloadChunkSizes,
   getOnChainBackupPayloadBytes,
   ONCHAIN_BACKUP_MAGIC,
@@ -1074,5 +1078,167 @@ describe('unified Rewind2 HWW + software protocol, AEAD backup, CPFP and delayed
         selectedAccount: 2
       })
     ).toThrow(/reserved/i);
+  });
+
+  test('generalized hardware onboarding works across vendors and external-aux reserve mode (e.g. BitBox02 + aux software wallet)', async () => {
+    const hwMnemonic = fixtures.edge2edge.MNEMONIC;
+    const hwMaster = getMasterNode(hwMnemonic, network);
+    const hwFp = toHex(hwMaster.fingerprint);
+    const auxMnemonic = fixtures.edge2edge.COLD_MNEMONIC;
+    const auxKeyRoot0 = getReserveKeyRootFromMnemonic({
+      mnemonic: auxMnemonic,
+      network,
+      account: AUXILIARY_SOFTWARE_RESERVE_ACCOUNT
+    });
+    const hwKeyRoot0 = getReserveKeyRootFromMnemonic({
+      mnemonic: hwMnemonic,
+      network,
+      account: 0
+    });
+    const hwKeyRoot1 = getReserveKeyRootFromMnemonic({
+      mnemonic: hwMnemonic,
+      network,
+      account: 1
+    });
+
+    const requestedPaths: string[] = [];
+    const mockReader = {
+      getMasterFingerprint: async () => hwFp.toUpperCase(),
+      getXpub: async (originPath: string) => {
+        requestedPaths.push(originPath);
+        return hwMaster.derivePath(`m${originPath}`).neutered().toBase58();
+      }
+    };
+
+    // 1. Offline fallback in same-device mode (Ledger / Thunder Den / Jade): reads policy, 0' and reserve 1'
+    const offlineSameDevice = await readHardwareOnboardingProfile({
+      network,
+      reader: mockReader
+    });
+    expect(offlineSameDevice.offlineFallback).toBe(true);
+    expect(offlineSameDevice.reserveMode).toBe('same-device');
+    expect(offlineSameDevice.masterFingerprint).toBe(hwFp);
+    expect(
+      offlineSameDevice.discoveryResult.accounts.map(a => a.account)
+    ).toEqual([0]);
+    expect(
+      offlineSameDevice.discoveryResult.fallbackReserveForNewAccount?.account
+    ).toBe(1);
+    expect(
+      resolveHardwareOnboardingSelection({
+        profile: offlineSameDevice,
+        selectedAccount: 0
+      })
+    ).toEqual({
+      masterFingerprint: hwFp,
+      vaultPolicyKeyRoot: offlineSameDevice.vaultPolicyKeyRoot,
+      account: getReserveAccountExternalDescriptor(hwKeyRoot0),
+      reserveKeyRoot: hwKeyRoot1,
+      reserveAccountIndex: 1
+    });
+
+    // 2. Offline fallback in external-aux mode (BitBox02 + auxiliary software reserve):
+    // reads policy + 0' only (never probes an extra reserve account 1' on the HWW)
+    requestedPaths.length = 0;
+    const offlineExternalAux = await readHardwareOnboardingProfile({
+      network,
+      reader: mockReader,
+      reserveMode: 'external-aux'
+    });
+    expect(offlineExternalAux.offlineFallback).toBe(true);
+    expect(offlineExternalAux.reserveMode).toBe('external-aux');
+    expect(requestedPaths).toEqual([
+      getVaultPolicyOriginPath(network),
+      getReserveAccountPath(network, 0)
+    ]);
+    expect(
+      offlineExternalAux.discoveryResult.fallbackReserveForNewAccount
+    ).toBeUndefined();
+    expect(
+      resolveHardwareOnboardingSelection({
+        profile: offlineExternalAux,
+        selectedAccount: 0,
+        externalReserve: {
+          keyRoot: auxKeyRoot0,
+          account: AUXILIARY_SOFTWARE_RESERVE_ACCOUNT
+        }
+      })
+    ).toEqual({
+      masterFingerprint: hwFp,
+      vaultPolicyKeyRoot: offlineExternalAux.vaultPolicyKeyRoot,
+      account: getReserveAccountExternalDescriptor(hwKeyRoot0),
+      reserveKeyRoot: auxKeyRoot0,
+      reserveAccountIndex: 0
+    });
+
+    // 3. Online multi-account discovery in external-aux mode: account 0' active, 1' empty ->
+    // stops at 1' without probing 2', and allows pairing either 0' or + New account (1') with aux 0'
+    requestedPaths.length = 0;
+    const auxDiscovery = {
+      fetch: jest.fn(async () => undefined),
+      getHistory: jest.fn(() => []),
+      getNextIndex: jest.fn(({ descriptor }: { descriptor: string }) =>
+        descriptor === getReserveAccountExternalDescriptor(hwKeyRoot0) ? 1 : 0
+      ),
+      getUtxosAndBalance: jest.fn(() => ({
+        utxos: [],
+        balance: BigInt(2_500_000)
+      }))
+    } as unknown as DiscoveryInstance;
+    const onlineExternalAux = await readHardwareOnboardingProfile({
+      network,
+      reader: mockReader,
+      reserveMode: 'external-aux',
+      discoverAccounts: getAccountKeyRoot =>
+        discoverHardwareStandardAccounts({
+          discovery: auxDiscovery,
+          getAccountKeyRoot,
+          network,
+          reserveMode: 'external-aux'
+        })
+    });
+    expect(onlineExternalAux.offlineFallback).toBe(false);
+    expect(requestedPaths).toEqual([
+      getVaultPolicyOriginPath(network),
+      getReserveAccountPath(network, 0),
+      getReserveAccountPath(network, 1)
+    ]);
+    expect(
+      onlineExternalAux.discoveryResult.accounts.map(a => [
+        a.account,
+        a.role,
+        a.balance
+      ])
+    ).toEqual([
+      [0, 'user', 2_500_000],
+      [1, 'empty', 0]
+    ]);
+    expect(
+      onlineExternalAux.discoveryResult.fallbackReserveForNewAccount
+    ).toBeUndefined();
+    expect(
+      resolveHardwareOnboardingSelection({
+        profile: onlineExternalAux,
+        selectedAccount: 1,
+        externalReserve: {
+          keyRoot: auxKeyRoot0,
+          account: AUXILIARY_SOFTWARE_RESERVE_ACCOUNT
+        }
+      })
+    ).toEqual({
+      masterFingerprint: hwFp,
+      vaultPolicyKeyRoot: onlineExternalAux.vaultPolicyKeyRoot,
+      account: getReserveAccountExternalDescriptor(hwKeyRoot1),
+      reserveKeyRoot: auxKeyRoot0,
+      reserveAccountIndex: 0
+    });
+    // Guard against accidentally pairing the exact same keyRoot as both hot account and external reserve
+    expect(() =>
+      resolveHardwareOnboardingSelection({
+        profile: onlineExternalAux,
+        selectedAccount: 0,
+        externalReserve: { keyRoot: hwKeyRoot0, account: 0 }
+      })
+    ).toThrow(/cannot be the same/i);
   });
 });
