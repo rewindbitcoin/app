@@ -21,10 +21,17 @@ import { fixtures } from './fixtutres';
 import {
   countUnrecoveredOnChainBackups,
   createOnChainBackupTx,
+  discoverHardwareStandardAccounts,
+  discoverOnChainReserveAccount,
   extractOpReturnPayload,
   fetchOnChainVaults,
-  getOnChainBackupDescriptor
+  getOnChainBackupDescriptor,
+  resolveHardwareAccountSelection
 } from '../dist/src/app/lib/backup/onchain';
+import {
+  getReserveAccountExternalDescriptor,
+  getReserveKeyRootFromMnemonic
+} from '../dist/src/app/lib/backup/reserveAccount';
 import {
   getBackupPayloadChunkSizes,
   getOnChainBackupPayloadBytes,
@@ -41,8 +48,10 @@ import {
 import { getVaultIdentity } from '../dist/src/app/lib/backup/vaultIdentity';
 import { getTriggerReserveDescriptorForVaultIndex } from '../dist/src/app/lib/p2aReserve';
 import {
+  AUXILIARY_SOFTWARE_RESERVE_ACCOUNT,
+  DEFAULT_PRIMARY_RESERVE_ACCOUNT,
   getRecoverySecretOriginPath,
-  getTriggerReserveAccountPath,
+  getReserveAccountPath,
   getVaultPolicyOriginPath
 } from '../dist/src/app/lib/rewindPaths';
 import { calculateTx } from '../dist/src/app/lib/sendTransaction';
@@ -85,7 +94,10 @@ const buildSameSeedSigners = () => {
   const masterNode = getMasterNode(fixtures.edge2edge.MNEMONIC, network);
   const fp = toHex(masterNode.fingerprint);
   const mainOriginPath = "/84'/1'/0'";
-  const reserveOriginPath = getTriggerReserveAccountPath(network);
+  const reserveOriginPath = getReserveAccountPath(
+    network,
+    DEFAULT_PRIMARY_RESERVE_ACCOUNT
+  );
   const policyOriginPath = getVaultPolicyOriginPath(network);
   const recoveryOriginPath = getRecoverySecretOriginPath(network);
 
@@ -236,7 +248,7 @@ describe('unified Rewind2 HWW + software protocol, AEAD backup, CPFP and delayed
       index: 2
     });
     expect(hwIdentity).toEqual(swIdentity);
-    expect(hwIdentity.vaultPath).toBe("m/84'/1'/1073'/1/2");
+    expect(hwIdentity.vaultPath).toBe("m/84'/1'/1'/1/2");
     expect(hwIdentity.vaultId).toMatch(/^[0-9a-f]{66}$/);
   });
 
@@ -756,5 +768,311 @@ describe('unified Rewind2 HWW + software protocol, AEAD backup, CPFP and delayed
     } finally {
       wipeBytes(recoverySecret);
     }
+  });
+
+  test('discovers standard BIP84 reserve accounts (skips occupied user accounts, detects REW v1, and supports auxiliary account 0)', async () => {
+    const mnemonic = fixtures.edge2edge.MNEMONIC;
+    const keyRoot1 = getReserveKeyRootFromMnemonic({
+      mnemonic,
+      network,
+      account: 1
+    });
+    const keyRoot2 = getReserveKeyRootFromMnemonic({
+      mnemonic,
+      network,
+      account: 2
+    });
+    const getAccountKeyRoot = (account: number) =>
+      getReserveKeyRootFromMnemonic({ mnemonic, network, account });
+
+    // 1. Fresh seed: account 1 is empty -> selects account 1
+    const freshDiscovery = {
+      fetch: jest.fn(async () => undefined),
+      getHistory: jest.fn(() => []),
+      getNextIndex: jest.fn(() => 0)
+    } as unknown as DiscoveryInstance;
+    await expect(
+      discoverOnChainReserveAccount({
+        discovery: freshDiscovery,
+        getAccountKeyRoot,
+        network
+      })
+    ).resolves.toEqual({
+      account: 1,
+      reserveKeyRoot: keyRoot1,
+      hasExistingVaults: false
+    });
+
+    // 2. Account 1 occupied by a normal user account (e.g. Ledger Live "Bitcoin 2"),
+    // account 2 empty -> skips 1 and selects 2
+    const userTx = new Transaction();
+    userTx.version = 2;
+    userTx.addInput(new Uint8Array(32), 0);
+    userTx.addOutput(
+      new Output({
+        descriptor: `wpkh(${keyRoot1}/0/0)`,
+        network
+      }).getScriptPubKey(),
+      BigInt(50_000)
+    );
+    const occupied1Discovery = {
+      fetch: jest.fn(async () => undefined),
+      getHistory: jest.fn(() => []),
+      getNextIndex: jest.fn(({ descriptor }: { descriptor: string }) =>
+        descriptor === getReserveAccountExternalDescriptor(keyRoot1) ? 1 : 0
+      )
+    } as unknown as DiscoveryInstance;
+    await expect(
+      discoverOnChainReserveAccount({
+        discovery: occupied1Discovery,
+        getAccountKeyRoot,
+        network
+      })
+    ).resolves.toEqual({
+      account: 2,
+      reserveKeyRoot: keyRoot2,
+      hasExistingVaults: false
+    });
+
+    // 3. Account 1 occupied by normal user txs, account 2 carries a real REW v1 backup at /1/0
+    // -> detects account 2 deterministically without metadata!
+    const acct2BackupOut = new Output({
+      descriptor: `wpkh(${keyRoot2}/1/0)`,
+      network
+    });
+    const fakeVaultTx = new Transaction();
+    fakeVaultTx.version = 3;
+    fakeVaultTx.addInput(new Uint8Array(32).fill(4), 0);
+    fakeVaultTx.addOutput(acct2BackupOut.getScriptPubKey(), BigInt(1_000));
+    const fakeBackupTx = new Transaction();
+    fakeBackupTx.version = 3;
+    fakeBackupTx.addInput(fakeVaultTx.getHash(), 0);
+    fakeBackupTx.addOutput(
+      payments.embed({
+        data: [Uint8Array.from([0x52, 0x45, 0x57, 0x01, 0xaa, 0xbb])]
+      }).output!,
+      BigInt(0)
+    );
+    const existingAcct2Discovery = {
+      fetch: jest.fn(async () => undefined),
+      getHistory: jest.fn(
+        ({ descriptor, index }: { descriptor: string; index?: number }) => {
+          if (descriptor === `wpkh(${keyRoot2}/1/*)` && index === 0) {
+            return [
+              { txHex: fakeVaultTx.toHex(), blockHeight: 1 },
+              { txHex: fakeBackupTx.toHex(), blockHeight: 1 }
+            ];
+          }
+          return [];
+        }
+      ),
+      getNextIndex: jest.fn(({ descriptor }: { descriptor: string }) =>
+        descriptor === getReserveAccountExternalDescriptor(keyRoot1) ? 1 : 0
+      )
+    } as unknown as DiscoveryInstance;
+    await expect(
+      discoverOnChainReserveAccount({
+        discovery: existingAcct2Discovery,
+        getAccountKeyRoot,
+        network
+      })
+    ).resolves.toEqual({
+      account: 2,
+      reserveKeyRoot: keyRoot2,
+      hasExistingVaults: true
+    });
+
+    // 4. Dedicated auxiliary software wallet (e.g. future BitBox02 reserve helper)
+    // reuses the exact same primitives at standard BIP84 account 0'
+    const auxMnemonic = fixtures.edge2edge.COLD_MNEMONIC;
+    const auxMaster = getMasterNode(auxMnemonic, network);
+    const auxKeyRoot0 = getReserveKeyRootFromMnemonic({
+      mnemonic: auxMnemonic,
+      network,
+      account: AUXILIARY_SOFTWARE_RESERVE_ACCOUNT
+    });
+    const auxSigner: Signer = {
+      type: SOFTWARE,
+      masterFingerprint: toHex(auxMaster.fingerprint),
+      mnemonic: auxMnemonic,
+      reserveKeyRoot: auxKeyRoot0
+    };
+    expect(
+      getTriggerReserveDescriptorForVaultIndex({
+        signer: auxSigner,
+        network,
+        vaultIndex: 0
+      })
+    ).toBe(`wpkh(${auxKeyRoot0}/0/0)`);
+    expect(
+      getOnChainBackupDescriptor({ signer: auxSigner, network, index: 0 })
+    ).toBe(`wpkh(${auxKeyRoot0}/1/0)`);
+    expect(
+      getVaultIdentity({ signer: auxSigner, networkId, index: 0 }).vaultPath
+    ).toBe("m/84'/1'/0'/1/0");
+    await expect(
+      discoverOnChainReserveAccount({
+        discovery: freshDiscovery,
+        getAccountKeyRoot: account =>
+          getReserveKeyRootFromMnemonic({
+            mnemonic: auxMnemonic,
+            network,
+            account
+          }),
+        network,
+        startAccount: AUXILIARY_SOFTWARE_RESERVE_ACCOUNT
+      })
+    ).resolves.toEqual({
+      account: 0,
+      reserveKeyRoot: auxKeyRoot0,
+      hasExistingVaults: false
+    });
+  });
+
+  test('discovers multi-account Ledger profiles, flags reserve accounts non-selectable, and supports choosing account 1 or + New account', async () => {
+    const mnemonic = fixtures.edge2edge.MNEMONIC;
+    const getAccountKeyRoot = (account: number) =>
+      getReserveKeyRootFromMnemonic({ mnemonic, network, account });
+    const keyRoot0 = getAccountKeyRoot(0);
+    const keyRoot1 = getAccountKeyRoot(1);
+    const keyRoot2 = getAccountKeyRoot(2);
+    const keyRoot3 = getAccountKeyRoot(3);
+
+    // Case A: Single active account 0' (0.01234 BTC), 1' empty -> pre-reads 2' for "+ New account"
+    const singleAcctDiscovery = {
+      fetch: jest.fn(async () => undefined),
+      getHistory: jest.fn(() => []),
+      getNextIndex: jest.fn(({ descriptor }: { descriptor: string }) =>
+        descriptor === getReserveAccountExternalDescriptor(keyRoot0) ? 1 : 0
+      ),
+      getUtxosAndBalance: jest.fn(() => ({
+        utxos: [],
+        balance: BigInt(1_234_000)
+      }))
+    } as unknown as DiscoveryInstance;
+    const singleResult = await discoverHardwareStandardAccounts({
+      discovery: singleAcctDiscovery,
+      getAccountKeyRoot,
+      network
+    });
+    expect(
+      singleResult.accounts.map(a => [a.account, a.role, a.balance])
+    ).toEqual([
+      [0, 'user', 1_234_000],
+      [1, 'empty', 0]
+    ]);
+    expect(singleResult.fallbackReserveForNewAccount?.account).toBe(2);
+    expect(
+      resolveHardwareAccountSelection({
+        discoveryResult: singleResult,
+        selectedAccount: 0
+      })
+    ).toEqual({
+      account: getReserveAccountExternalDescriptor(keyRoot0),
+      reserveKeyRoot: keyRoot1,
+      reserveAccountIndex: 1
+    });
+    expect(
+      resolveHardwareAccountSelection({
+        discoveryResult: singleResult,
+        selectedAccount: 1
+      })
+    ).toEqual({
+      account: getReserveAccountExternalDescriptor(keyRoot1),
+      reserveKeyRoot: keyRoot2,
+      reserveAccountIndex: 2
+    });
+
+    // Case B: 0' user (0.5 BTC), 1' user (0.12 BTC), 2' Rewind Reserve (REW v1 at /1/0), 3' empty
+    const acct2BackupOut = new Output({
+      descriptor: `wpkh(${keyRoot2}/1/0)`,
+      network
+    });
+    const fakeVaultTx = new Transaction();
+    fakeVaultTx.version = 3;
+    fakeVaultTx.addInput(new Uint8Array(32).fill(7), 0);
+    fakeVaultTx.addOutput(acct2BackupOut.getScriptPubKey(), BigInt(1_000));
+    const fakeBackupTx = new Transaction();
+    fakeBackupTx.version = 3;
+    fakeBackupTx.addInput(fakeVaultTx.getHash(), 0);
+    fakeBackupTx.addOutput(
+      payments.embed({
+        data: [Uint8Array.from([0x52, 0x45, 0x57, 0x01, 0x11, 0x22])]
+      }).output!,
+      BigInt(0)
+    );
+    const multiDiscovery = {
+      fetch: jest.fn(async () => undefined),
+      getHistory: jest.fn(
+        ({ descriptor, index }: { descriptor: string; index?: number }) =>
+          descriptor === `wpkh(${keyRoot2}/1/*)` && index === 0
+            ? [
+                { txHex: fakeVaultTx.toHex(), blockHeight: 1 },
+                { txHex: fakeBackupTx.toHex(), blockHeight: 1 }
+              ]
+            : []
+      ),
+      getNextIndex: jest.fn(({ descriptor }: { descriptor: string }) =>
+        descriptor === getReserveAccountExternalDescriptor(keyRoot0) ||
+        descriptor === getReserveAccountExternalDescriptor(keyRoot1)
+          ? 1
+          : 0
+      ),
+      getUtxosAndBalance: jest.fn(
+        ({ descriptors }: { descriptors: string[] }) => ({
+          utxos: [],
+          balance:
+            descriptors[0] === getReserveAccountExternalDescriptor(keyRoot0)
+              ? BigInt(50_000_000)
+              : BigInt(12_000_000)
+        })
+      )
+    } as unknown as DiscoveryInstance;
+
+    const multiResult = await discoverHardwareStandardAccounts({
+      discovery: multiDiscovery,
+      getAccountKeyRoot,
+      network
+    });
+    expect(
+      multiResult.accounts.map(a => [a.account, a.role, a.balance])
+    ).toEqual([
+      [0, 'user', 50_000_000],
+      [1, 'user', 12_000_000],
+      [2, 'reserve', 0],
+      [3, 'empty', 0]
+    ]);
+    expect(multiResult.existingReserveAccount?.account).toBe(2);
+    expect(multiResult.multipleReserveAccountsDetected).toBe(false);
+
+    // User picks account 1 (keeping 0' for something else) -> reserve is automatically 2'
+    expect(
+      resolveHardwareAccountSelection({
+        discoveryResult: multiResult,
+        selectedAccount: 1
+      })
+    ).toEqual({
+      account: getReserveAccountExternalDescriptor(keyRoot1),
+      reserveKeyRoot: keyRoot2,
+      reserveAccountIndex: 2
+    });
+    // User picks + New account (3') -> reserve is still existing 2'
+    expect(
+      resolveHardwareAccountSelection({
+        discoveryResult: multiResult,
+        selectedAccount: 3
+      })
+    ).toEqual({
+      account: getReserveAccountExternalDescriptor(keyRoot3),
+      reserveKeyRoot: keyRoot2,
+      reserveAccountIndex: 2
+    });
+    // Selecting reserve account 2' as primary hot account is rejected
+    expect(() =>
+      resolveHardwareAccountSelection({
+        discoveryResult: multiResult,
+        selectedAccount: 2
+      })
+    ).toThrow(/reserved/i);
   });
 });

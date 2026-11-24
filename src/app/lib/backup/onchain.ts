@@ -2,11 +2,7 @@
 // Licensed under the GNU GPL v3 or later. See the LICENSE file for details.
 
 import { dustThreshold } from '@bitcoinerlab/coinselect';
-import {
-  keyExpressionBIP32,
-  signers,
-  type OutputInstance
-} from '@bitcoinerlab/descriptors';
+import { signers, type OutputInstance } from '@bitcoinerlab/descriptors';
 import {
   address,
   crypto as bitcoinCrypto,
@@ -29,7 +25,7 @@ import {
   writeUInt16,
   writeUInt32
 } from 'uint8array-tools';
-import type { DiscoveryInstance } from '@bitcoinerlab/discovery';
+import type { Account, DiscoveryInstance } from '@bitcoinerlab/discovery';
 import type { Explorer } from '@bitcoinerlab/explorer';
 import * as secp256k1 from '@bitcoinerlab/secp256k1';
 
@@ -71,7 +67,7 @@ import {
   isP2AOutputScript,
   P2A_OUTPUT_SCRIPT
 } from '../p2aPolicy';
-import { maxBigInt } from '../sats';
+import { maxBigInt, toNumber } from '../sats';
 import { getOpReturnBackupTxVbytes } from '../vaultSizes';
 import {
   getPresignedRescueParentFee,
@@ -86,10 +82,17 @@ import {
   getMasterNode
 } from '../vaultDescriptors';
 import {
-  getTriggerReserveAccountPath,
+  getReserveAccountPath,
   getVaultPolicyOriginPath,
+  MAX_STANDARD_RESERVE_ACCOUNT,
+  parseReserveAccountFromPath,
   parseVaultIndex
 } from '../rewindPaths';
+import {
+  discoverReserveAccount,
+  getReserveAccountExternalDescriptor,
+  resolveReserveKeyRoot
+} from './reserveAccount';
 import {
   createEmergencyOutputScript,
   EMERGENCY_OUTPUT_TYPE_BYTES,
@@ -1032,30 +1035,27 @@ const extractOnChainBackupEntryFromPresignedTxs = async ({
 
 /**
  * Builds the deterministic Rewind2 wallet descriptor used for on-chain backup
- * outputs (`m/84'/coin_type'/1073'/1/<i>`), identical for software and hardware
- * wallets sharing the same seed.
+ * outputs (`m/84'/coin_type'/N'/1/<i>`), identical across software, hardware,
+ * and auxiliary software reserve signers.
  */
 export const getOnChainBackupDescriptor = ({
   signer,
   network,
-  index
+  index,
+  reserveAccount
 }: {
   signer: Signer;
   network: Network;
   index: number | '*';
+  reserveAccount?: number | undefined;
 }) => {
   const keyPath = index === '*' ? '/1/*' : `/1/${index}`;
-  if (signer.type !== SOFTWARE)
-    return `wpkh(${signer.reserveKeyRoot}${keyPath})`;
-  const mnemonic = signer?.mnemonic;
-  if (!mnemonic)
-    throw new Error('Could not initialize the on-chain backup descriptor');
-  const keyExpression = keyExpressionBIP32({
-    masterNode: getMasterNode(mnemonic, network),
-    originPath: getTriggerReserveAccountPath(network),
-    keyPath
+  const { reserveKeyRoot } = resolveReserveKeyRoot({
+    signer,
+    network,
+    reserveAccount
   });
-  return `wpkh(${keyExpression})`;
+  return `wpkh(${reserveKeyRoot}${keyPath})`;
 };
 
 /**
@@ -1157,7 +1157,8 @@ export const createOnChainBackupTx = async ({
         descriptor: getOnChainBackupDescriptor({
           signer,
           network,
-          index: vaultIndex
+          index: vaultIndex,
+          reserveAccount: parseReserveAccountFromPath(vault.vaultPath)
         }),
         network
       });
@@ -1424,9 +1425,273 @@ const fetchOnChainVault = async ({
   return { isIndexUsed: true };
 };
 
+const hasEncryptedBackupInHistory = ({
+  history,
+  descriptor,
+  index,
+  network
+}: {
+  history: Array<{ txHex: TxHex }>;
+  descriptor: string;
+  index: number;
+  network: Network;
+}): boolean => {
+  if (!history.length) return false;
+  const { Output } = ensureDescriptorsFactoryInstance();
+  const backupScript = new Output({
+    descriptor,
+    index,
+    network
+  }).getScriptPubKey();
+  return history.some(candidate => {
+    const { tx: candidateVaultTx, txId: candidateVaultTxId } =
+      transactionFromHex(candidate.txHex);
+    const backupVout = findVoutByScript(candidateVaultTx, backupScript);
+    if (backupVout < 0) return false;
+    const backupTxHex = history.find(({ txHex }) =>
+      txSpendsOutpoint(txHex, candidateVaultTxId, backupVout)
+    )?.txHex;
+    if (!backupTxHex) return false;
+    try {
+      const payload = extractOpReturnPayload(backupTxHex);
+      return Boolean(payload && startsWithRewHeader(payload));
+    } catch {
+      return false;
+    }
+  });
+};
+
+export type DiscoveredHardwareAccount = {
+  account: number;
+  path: string;
+  keyRoot: string;
+  externalDescriptor: Account;
+  role: 'user' | 'reserve' | 'empty';
+  /** Total balance in satoshis (populated for `user` accounts). */
+  balance: number;
+};
+
+export type DiscoveredHardwareAccountsResult = {
+  /** Standard BIP84 accounts (`0', 1', ...`) up through the first empty account. */
+  accounts: DiscoveredHardwareAccount[];
+  /** First existing Rewind reserve account found (carries `REW\x01` at `/1/0`), if any. */
+  existingReserveAccount?: DiscoveredHardwareAccount;
+  /** True only in the anomalous case where more than one account carries `REW\x01` at `/1/0`. */
+  multipleReserveAccountsDetected: boolean;
+  /**
+   * Extra empty standard account right after `accounts[last]`, pre-read silently
+   * while the device is connected so choosing `+ New account` (or an empty `0'`)
+   * has its dedicated reserve account immediately without reconnecting.
+   */
+  fallbackReserveForNewAccount?: DiscoveredHardwareAccount;
+};
+
+/**
+ * Walks standard BIP84 accounts (`0', 1', 2', ...`) silently up through the
+ * first empty account, classifying each account as a user account (with its
+ * balance), an existing Rewind reserve account (`REW\x01` at `/1/0`), or the
+ * first empty account.
+ */
+export const discoverHardwareStandardAccounts = async ({
+  discovery,
+  getAccountKeyRoot,
+  network,
+  maxAccount = MAX_STANDARD_RESERVE_ACCOUNT,
+  gapLimit = 20
+}: {
+  discovery: DiscoveryInstance;
+  getAccountKeyRoot: (account: number) => Promise<string> | string;
+  network: Network;
+  maxAccount?: number;
+  gapLimit?: number;
+}): Promise<DiscoveredHardwareAccountsResult> => {
+  const accounts: DiscoveredHardwareAccount[] = [];
+  let existingReserveAccount: DiscoveredHardwareAccount | undefined;
+  let multipleReserveAccountsDetected = false;
+  let fallbackReserveForNewAccount: DiscoveredHardwareAccount | undefined;
+
+  for (let account = 0; account <= maxAccount; account++) {
+    const keyRoot = await getAccountKeyRoot(account);
+    const path = `m${getReserveAccountPath(network, account)}`;
+    const externalDescriptor = getReserveAccountExternalDescriptor(keyRoot);
+    const internalDescriptor = `wpkh(${keyRoot}/1/*)`;
+
+    if (account >= 1) {
+      await discovery.fetch({ descriptor: internalDescriptor, index: 0 });
+      const internalHistory0 = discovery.getHistory({
+        descriptor: internalDescriptor,
+        index: 0
+      }) as Array<{ txHex: TxHex }>;
+      if (
+        internalHistory0.length > 0 &&
+        hasEncryptedBackupInHistory({
+          history: internalHistory0,
+          descriptor: internalDescriptor,
+          index: 0,
+          network
+        })
+      ) {
+        const reserveEntry: DiscoveredHardwareAccount = {
+          account,
+          path,
+          keyRoot,
+          externalDescriptor,
+          role: 'reserve',
+          balance: 0
+        };
+        if (!existingReserveAccount) existingReserveAccount = reserveEntry;
+        else multipleReserveAccountsDetected = true;
+        accounts.push(reserveEntry);
+        continue;
+      }
+    }
+
+    await discovery.fetch({
+      descriptors: [externalDescriptor, internalDescriptor],
+      gapLimit
+    });
+    const hasHistory =
+      discovery.getNextIndex({ descriptor: externalDescriptor }) > 0 ||
+      discovery.getNextIndex({ descriptor: internalDescriptor }) > 0;
+
+    if (!hasHistory) {
+      accounts.push({
+        account,
+        path,
+        keyRoot,
+        externalDescriptor,
+        role: 'empty',
+        balance: 0
+      });
+      if (!existingReserveAccount && account + 1 <= maxAccount) {
+        const nextAccount = account + 1;
+        const nextKeyRoot = await getAccountKeyRoot(nextAccount);
+        fallbackReserveForNewAccount = {
+          account: nextAccount,
+          path: `m${getReserveAccountPath(network, nextAccount)}`,
+          keyRoot: nextKeyRoot,
+          externalDescriptor: getReserveAccountExternalDescriptor(nextKeyRoot),
+          role: 'empty',
+          balance: 0
+        };
+      }
+      break;
+    }
+
+    const { balance } = discovery.getUtxosAndBalance({
+      descriptors: [externalDescriptor, internalDescriptor]
+    });
+    accounts.push({
+      account,
+      path,
+      keyRoot,
+      externalDescriptor,
+      role: 'user',
+      balance: toNumber(balance)
+    });
+  }
+
+  return {
+    accounts,
+    ...(existingReserveAccount ? { existingReserveAccount } : {}),
+    multipleReserveAccountsDetected,
+    ...(fallbackReserveForNewAccount ? { fallbackReserveForNewAccount } : {})
+  };
+};
+
+/**
+ * Resolves the final `(account, reserveKeyRoot, reserveAccountIndex)` pair for
+ * a user's chosen account from `discoverHardwareStandardAccounts`, ensuring the
+ * primary account and reserve account never collide and reserve accounts cannot
+ * be selected as primary hot accounts.
+ */
+export const resolveHardwareAccountSelection = ({
+  discoveryResult,
+  selectedAccount
+}: {
+  discoveryResult: DiscoveredHardwareAccountsResult;
+  selectedAccount: number;
+}): {
+  account: Account;
+  reserveKeyRoot: string;
+  reserveAccountIndex: number;
+} => {
+  const chosen = discoveryResult.accounts.find(
+    entry => entry.account === selectedAccount
+  );
+  if (!chosen)
+    throw new Error(`Account ${selectedAccount} was not found in discovery`);
+  if (chosen.role === 'reserve')
+    throw new Error(
+      `Account ${selectedAccount} is reserved for Rewind vault fee reserves`
+    );
+
+  const reserve =
+    discoveryResult.existingReserveAccount ??
+    (chosen.role === 'empty'
+      ? discoveryResult.fallbackReserveForNewAccount
+      : discoveryResult.accounts.find(
+          entry => entry.role === 'empty' && entry.account !== chosen.account
+        ));
+  if (!reserve)
+    throw new Error(
+      'Could not assign a separate standard BIP84 reserve account'
+    );
+  if (reserve.account === chosen.account)
+    throw new Error('Primary account and reserve account cannot be the same');
+
+  return {
+    account: chosen.externalDescriptor,
+    reserveKeyRoot: reserve.keyRoot,
+    reserveAccountIndex: reserve.account
+  };
+};
+
+/**
+ * Discovers the standard BIP84 reserve/backup account (`N >= 1` for primary
+ * signers, or `0` for an auxiliary software reserve wallet) without metadata:
+ * picks the existing account carrying a `REW\x01` backup at `/1/0`, or else
+ * the first completely unused standard BIP84 account.
+ */
+export const discoverOnChainReserveAccount = ({
+  discovery,
+  getAccountKeyRoot,
+  network,
+  startAccount,
+  maxAccount,
+  gapLimit
+}: {
+  discovery: DiscoveryInstance;
+  getAccountKeyRoot: (account: number) => Promise<string> | string;
+  network: Network;
+  startAccount?: number;
+  maxAccount?: number;
+  gapLimit?: number;
+}) =>
+  discoverReserveAccount({
+    discovery,
+    getAccountKeyRoot,
+    ...(startAccount !== undefined ? { startAccount } : {}),
+    ...(maxAccount !== undefined ? { maxAccount } : {}),
+    ...(gapLimit !== undefined ? { gapLimit } : {}),
+    hasRewindBackupAtIndex0: async reserveKeyRoot => {
+      const descriptor = `wpkh(${reserveKeyRoot}/1/*)`;
+      const history = discovery.getHistory({
+        descriptor,
+        index: 0
+      }) as Array<{ txHex: TxHex }>;
+      return hasEncryptedBackupInHistory({
+        history,
+        descriptor,
+        index: 0,
+        network
+      });
+    }
+  });
+
 /**
  * Watch-only scan of the deterministic on-chain backup branch
- * (`m/84'/coin_type'/1073'/1/*`) that counts encrypted `REW\x01` vault
+ * (`m/84'/coin_type'/N'/1/*`) that counts encrypted `REW\x01` vault
  * backups not yet present in `knownVaults`, without needing the recovery
  * secret or a connected hardware device.
  */
@@ -1451,7 +1716,6 @@ export const countUnrecoveredOnChainBackups = async ({
   const nextIndex = discovery.getNextIndex({ descriptor });
   if (nextIndex === 0) return 0;
 
-  const { Output } = ensureDescriptorsFactoryInstance();
   let unrecoveredCount = 0;
   for (let index = 0; index < nextIndex; index++) {
     const { vaultId } = getVaultIdentity({ signer, networkId, index });
@@ -1460,30 +1724,15 @@ export const countUnrecoveredOnChainBackups = async ({
     const history = discovery.getHistory({ descriptor, index }) as Array<{
       txHex: TxHex;
     }>;
-    if (!history.length) continue;
-
-    const backupScript = new Output({
-      descriptor,
-      index,
-      network
-    }).getScriptPubKey();
-    const hasEncryptedBackup = history.some(candidate => {
-      const { tx: candidateVaultTx, txId: candidateVaultTxId } =
-        transactionFromHex(candidate.txHex);
-      const backupVout = findVoutByScript(candidateVaultTx, backupScript);
-      if (backupVout < 0) return false;
-      const backupTxHex = history.find(({ txHex }) =>
-        txSpendsOutpoint(txHex, candidateVaultTxId, backupVout)
-      )?.txHex;
-      if (!backupTxHex) return false;
-      try {
-        const payload = extractOpReturnPayload(backupTxHex);
-        return Boolean(payload && startsWithRewHeader(payload));
-      } catch {
-        return false;
-      }
-    });
-    if (hasEncryptedBackup) unrecoveredCount++;
+    if (
+      hasEncryptedBackupInHistory({
+        history,
+        descriptor,
+        index,
+        network
+      })
+    )
+      unrecoveredCount++;
   }
   return unrecoveredCount;
 };

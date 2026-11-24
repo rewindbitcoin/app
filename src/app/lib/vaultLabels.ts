@@ -10,7 +10,7 @@ import {
   findTriggerReserveVout,
   getTriggerReserveDescriptor
 } from './p2aReserve';
-import { parseVaultIndex } from './rewindPaths';
+import { parseReserveAccountFromPath, parseVaultIndex } from './rewindPaths';
 import type { Vault } from './vaults';
 import type { Signer } from './wallets';
 import type { OutputInstance } from '@bitcoinerlab/descriptors';
@@ -103,7 +103,8 @@ export const getVaultCreationChangeOutputRef = ({
     descriptor: getOnChainBackupDescriptor({
       signer,
       network,
-      index: parseVaultIndex(vault.vaultPath)
+      index: parseVaultIndex(vault.vaultPath),
+      reserveAccount: parseReserveAccountFromPath(vault.vaultPath)
     }),
     network
   });

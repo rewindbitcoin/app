@@ -3,7 +3,22 @@ import type { Network } from 'bitcoinjs-lib';
 import { coinTypeFromNetwork } from './network';
 
 export const VAULT_PURPOSE = 1073;
-export const TRIGGER_RESERVE_ACCOUNT = 1073;
+/**
+ * Default starting BIP84 account index when the primary seed owns the
+ * reserve/backup account (`m/84'/coin_type'/1'`, skipping primary account `0'`).
+ * Standard accounts `<= 99` are supported silently by Ledger, Trezor, BitBox,
+ * and Jade and remain automatically discoverable in standard BIP84 wallets.
+ */
+export const DEFAULT_PRIMARY_RESERVE_ACCOUNT = 1;
+/**
+ * Standard BIP84 account index for a dedicated auxiliary software reserve
+ * wallet (e.g. pairing with a primary HWW like BitBox02 that cannot sign P2A
+ * or v3 fee children). Using account `0'` ensures full standard recovery from
+ * the auxiliary seed alone.
+ */
+export const AUXILIARY_SOFTWARE_RESERVE_ACCOUNT = 0;
+/** Highest standard BIP84 account index scanned for Rewind reserves (`< 100`). */
+export const MAX_STANDARD_RESERVE_ACCOUNT = 99;
 
 /**
  * Returns the hardened origin path used by Rewind1 legacy P2P Community Backups.
@@ -40,20 +55,61 @@ export const getVaultPolicyOriginPath = (network: Network) =>
 export const getRecoverySecretOriginPath = (network: Network) =>
   `/${VAULT_PURPOSE}'/${coinTypeFromNetwork(network)}'/2'`;
 
+const assertValidAccountIndex = (account: number) => {
+  if (!Number.isInteger(account) || account < 0)
+    throw new Error(`Invalid BIP84 reserve account index: ${account}`);
+};
+
 /**
- * Returns the BIP84 account origin shared by software and hardware wallets for
- * per-vault trigger reserves (`/0/<i>`) and on-chain backup outputs (`/1/<i>`).
+ * Returns the standard BIP84 account origin used for per-vault trigger
+ * reserves (`/0/<i>`) and on-chain backup outputs (`/1/<i>`).
+ *
+ * Defaults to `DEFAULT_PRIMARY_RESERVE_ACCOUNT` (`1'`) for primary signers;
+ * a dedicated auxiliary software wallet passes `AUXILIARY_SOFTWARE_RESERVE_ACCOUNT` (`0'`).
  */
-export const getTriggerReserveAccountPath = (network: Network) =>
-  `/84'/${coinTypeFromNetwork(network)}'/${TRIGGER_RESERVE_ACCOUNT}'`;
+export const getReserveAccountPath = (
+  network: Network,
+  account: number = DEFAULT_PRIMARY_RESERVE_ACCOUNT
+) => {
+  assertValidAccountIndex(account);
+  return `/84'/${coinTypeFromNetwork(network)}'/${account}'`;
+};
 
 /** Returns the deterministic trigger reserve path for a Rewind2 vault index. */
-export const getTriggerReservePath = (network: Network, vaultIndex: number) =>
-  `m${getTriggerReserveAccountPath(network)}/0/${vaultIndex}`;
+export const getTriggerReservePath = (
+  network: Network,
+  vaultIndex: number,
+  account: number = DEFAULT_PRIMARY_RESERVE_ACCOUNT
+) => `m${getReserveAccountPath(network, account)}/0/${vaultIndex}`;
 
 /** Returns the deterministic on-chain backup / vault identity path for a Rewind2 vault index. */
-export const getOnChainBackupPath = (network: Network, vaultIndex: number) =>
-  `m${getTriggerReserveAccountPath(network)}/1/${vaultIndex}`;
+export const getOnChainBackupPath = (
+  network: Network,
+  vaultIndex: number,
+  account: number = DEFAULT_PRIMARY_RESERVE_ACCOUNT
+) => `m${getReserveAccountPath(network, account)}/1/${vaultIndex}`;
+
+/**
+ * Extracts the BIP84 account number from a reserve/backup path or key root
+ * (e.g. `m/84'/1'/2'/1/0` or `[fp/84'/1'/2']tpub...` -> `2`).
+ */
+export const parseReserveAccountFromPath = (
+  pathOrKeyRoot: string
+): number | undefined => {
+  const match = pathOrKeyRoot.match(/\/84'\/[01]'\/(\d+)'/i);
+  if (!match?.[1]) return undefined;
+  const account = Number(match[1]);
+  return Number.isInteger(account) && account >= 0 ? account : undefined;
+};
+
+/** Returns true when `vaultPath` is a Rewind2 BIP84 on-chain backup vault path. */
+export const isOnChainBackupVaultPath = (
+  vaultPath: string,
+  network: Network
+): boolean =>
+  new RegExp(`^m/84'/${coinTypeFromNetwork(network)}'/\\d+'/1/\\d+$`).test(
+    vaultPath
+  );
 
 /** Returns the non-hardened vault index encoded in a deterministic vault path. */
 export const parseVaultIndex = (vaultPath: string) => {

@@ -83,14 +83,20 @@ export default {
     software: 'Software wallet',
     ledger: 'Ledger (Speculos)',
     setupDescription:
-      'Add or recover your Native SegWit account and Rewind Reserve policy from your Ledger device. Only public account data is saved.',
+      'Add or recover your Native SegWit account from your Ledger. Rewind keeps vault fee reserves in a separate standard SegWit account so they remain recoverable in any standard Bitcoin wallet. Only public account data is saved.',
     connect: 'Connect Ledger',
     accountReady: 'Account ready',
     openWallet: 'Open wallet',
-    approveReserveKey:
-      'Approve the Rewind Reserve public key export on your device.',
-    approveReservePolicy:
-      'Review and register the "Rewind Reserve" account policy on your device.',
+    discoveringReserveAccount:
+      'Discovering your standard SegWit accounts...',
+    selectAccountTitle: 'Choose which account to manage in Rewind',
+    accountNumber: 'Account #{{number}}',
+    newAccountOption: '+ New account',
+    reserveAccountBadge: 'Rewind Vault Reserves (managed automatically)',
+    chooseDifferentAccount: 'Choose a different account',
+    hideAccountPicker: 'Hide account list',
+    multipleReserveAccountsWarning:
+      'More than one account with Rewind vault backups was detected on this seed. Rewind selected {{path}} automatically.',
     approveRecoverySecret:
       'Approve the Rewind recovery key export on your device (kept in memory only, never saved).',
     approveFundingTx:

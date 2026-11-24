@@ -2,22 +2,15 @@
 // Licensed under the GNU GPL v3 or later. See the LICENSE file for details.
 
 import { type Network } from 'bitcoinjs-lib';
-import {
-  keyExpressionBIP32,
-  type OutputInstance
-} from '@bitcoinerlab/descriptors';
+import { type OutputInstance } from '@bitcoinerlab/descriptors';
 import { dustThreshold, vsize } from '@bitcoinerlab/coinselect';
 import { ensureDescriptorsFactoryInstance } from './descriptorsFactory';
 import { MIN_FEE_RATE } from './fees';
-import {
-  getTriggerReserveAccountPath,
-  getTriggerReservePath,
-  parseVaultIndex
-} from './rewindPaths';
+import { parseReserveAccountFromPath, parseVaultIndex } from './rewindPaths';
 import { toBigInt, toNumber } from './sats';
 import { findVoutByScript, transactionFromHex } from './bitcoin';
-import { getMasterNode } from './vaultDescriptors';
-import { SOFTWARE, type Signer } from './wallets';
+import { resolveReserveKeyRoot } from './backup/reserveAccount';
+import { type Signer } from './wallets';
 
 // P2A input weight = base input (36 prevout + 1 scriptLen + 4 sequence) * 4
 // plus segwit marker/flag (2) and witness (1 stack item count + 1 empty push)
@@ -108,28 +101,20 @@ export const getAdditionalP2AOutputValue = ({
 export const getTriggerReserveDescriptorForVaultIndex = ({
   signer,
   network,
-  vaultIndex
+  vaultIndex,
+  reserveAccount
 }: {
   signer: Signer;
   network: Network;
   vaultIndex: number;
+  reserveAccount?: number | undefined;
 }) => {
-  if (signer.type !== SOFTWARE)
-    return `wpkh(${signer.reserveKeyRoot}/0/${vaultIndex})`;
-  const mnemonic = signer?.mnemonic;
-  if (!mnemonic)
-    throw new Error(
-      'Could not initialize the deterministic reserve derivation'
-    );
-  const masterNode = getMasterNode(mnemonic, network);
-  const path = getTriggerReservePath(network, vaultIndex);
-  if (!path.endsWith(`/0/${vaultIndex}`))
-    throw new Error(`Invalid path: ${path}`);
-  return `wpkh(${keyExpressionBIP32({
-    masterNode,
-    originPath: getTriggerReserveAccountPath(network),
-    keyPath: `/0/${vaultIndex}`
-  })})`;
+  const { reserveKeyRoot } = resolveReserveKeyRoot({
+    signer,
+    network,
+    reserveAccount
+  });
+  return `wpkh(${reserveKeyRoot}/0/${vaultIndex})`;
 };
 
 export const getTriggerReserveDescriptor = ({
@@ -144,7 +129,8 @@ export const getTriggerReserveDescriptor = ({
   getTriggerReserveDescriptorForVaultIndex({
     signer,
     network,
-    vaultIndex: parseVaultIndex(vault.vaultPath)
+    vaultIndex: parseVaultIndex(vault.vaultPath),
+    reserveAccount: parseReserveAccountFromPath(vault.vaultPath)
   });
 
 /**

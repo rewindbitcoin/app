@@ -173,10 +173,8 @@ describe('vaults unit tests', () => {
     });
     const output = getTriggerReserveOutput({ descriptor, network });
 
-    expect(getTriggerReservePath(network, vaultIndex)).toBe(
-      "m/84'/1'/1073'/0/7"
-    );
-    expect(descriptor).toContain("/84'/1'/1073'");
+    expect(getTriggerReservePath(network, vaultIndex)).toBe("m/84'/1'/1'/0/7");
+    expect(descriptor).toContain("/84'/1'/1'");
     expect(descriptor).toContain('/0/7)');
     expect(descriptor).not.toContain('*');
     expect(toHex(output.getScriptPubKey()).startsWith('0014')).toBe(true);

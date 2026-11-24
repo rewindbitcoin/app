@@ -7,19 +7,24 @@ import {
   type Network,
   type Psbt
 } from 'bitcoinjs-lib';
-import type { Account } from '@bitcoinerlab/discovery';
 import type Transport from '@ledgerhq/hw-transport';
-import { compare, toHex } from 'uint8array-tools';
+import { compare } from 'uint8array-tools';
 // @ts-expect-error The legacy tsc resolver does not read package exports. Metro does.
 import * as ledger from '@bitcoinerlab/descriptors/ledger';
 import { LEDGER, type LedgerPolicyReceipt, type Signer } from '../wallets';
 import type { NetworkId } from '../network';
 import { ensureDescriptorsFactoryInstance } from '../descriptorsFactory';
 import {
+  DEFAULT_PRIMARY_RESERVE_ACCOUNT,
   getRecoverySecretOriginPath,
-  getTriggerReserveAccountPath,
+  getReserveAccountPath,
   getVaultPolicyOriginPath
 } from '../rewindPaths';
+import {
+  resolveHardwareAccountSelection,
+  type DiscoveredHardwareAccountsResult
+} from '../backup/onchain';
+import { getReserveAccountExternalDescriptor } from '../backup/reserveAccount';
 import { deriveRecoverySecretFromXpub } from '../backup/recoverySecret';
 
 export type LedgerSigner = Extract<Signer, { type: typeof LEDGER }>;
@@ -36,7 +41,6 @@ export type LedgerConnectionOptions = {
   device?: unknown;
 };
 
-const RESERVE_POLICY_NAME = 'Rewind Reserve';
 const VAULT_POLICY_NAME = 'Rewind Vault';
 
 export const isLedgerUserRejection = (error: unknown): boolean =>
@@ -178,36 +182,70 @@ export async function withLedgerSession<T>(
   }
 }
 
+export type LedgerOnboardingProfile = {
+  masterFingerprint: string;
+  vaultPolicyKeyRoot: string;
+  discoveryResult: DiscoveredHardwareAccountsResult;
+  offlineFallback: boolean;
+};
+
 /**
- * Reads the complete public watch-only profile for a Ledger wallet:
- * - BIP84 account 0 receiving descriptor (silent)
- * - BIP48 P2WSH vault policy root `/48'/c'/0'/2'` (silent)
- * - BIP84 reserve/backup root `/84'/c'/1073'` (one-time on-device approval)
- * - Named `Rewind Reserve` wallet policy registration receipt (one-time approval)
+ * Builds the final watch-only `LedgerSigner` for the account chosen by the
+ * user during onboarding.
+ */
+export function buildLedgerSignerFromSelection({
+  profile,
+  selectedAccount
+}: {
+  profile: LedgerOnboardingProfile;
+  selectedAccount: number;
+}): { signer: LedgerSigner; reserveAccountIndex: number } {
+  const { account, reserveKeyRoot, reserveAccountIndex } =
+    resolveHardwareAccountSelection({
+      discoveryResult: profile.discoveryResult,
+      selectedAccount
+    });
+  return {
+    signer: {
+      type: LEDGER,
+      masterFingerprint: profile.masterFingerprint,
+      account,
+      reserveKeyRoot,
+      vaultPolicyKeyRoot: profile.vaultPolicyKeyRoot,
+      ledgerPolicies: []
+    },
+    reserveAccountIndex
+  };
+}
+
+/**
+ * Opens a single silent Ledger session (0 on-device confirmation prompts) to
+ * read the device's master fingerprint, BIP48 vault policy root, and discover
+ * standard BIP84 accounts (`0', 1', ...`) via `discoverAccounts`.
+ *
+ * When `discoverAccounts` is omitted or fails (e.g. offline onboarding), falls
+ * back silently to standard account `0'` + reserve account `1'`.
  *
  * Never reads or stores the recovery secret path `m/1073'/c'/2'`.
  */
-export async function readLedgerWalletProfile({
+export async function readLedgerOnboardingProfile({
   transport,
   network,
   device,
+  discoverAccounts,
   onStep
 }: LedgerConnectionOptions & {
-  onStep?: (step: 'connect' | 'reserveKey' | 'reservePolicy') => void;
-}): Promise<LedgerSigner> {
+  discoverAccounts?: (
+    getAccountKeyRoot: (account: number) => Promise<string>
+  ) => Promise<DiscoveredHardwareAccountsResult>;
+  onStep?: (step: 'connect' | 'discoverAccounts') => void;
+}): Promise<LedgerOnboardingProfile> {
   onStep?.('connect');
   return withLedgerSession({ transport, network, device }, async session => {
     const masterFingerprint = (
       await session.client.getMasterFingerprint()
     ).toLowerCase();
     session.store.masterFingerprint = masterFingerprint;
-
-    const account = (await ledger.scriptExpressions.wpkh({
-      session,
-      account: 0,
-      change: 0,
-      index: '*'
-    })) as Account;
 
     const policyOriginPath = getVaultPolicyOriginPath(network);
     const policyXpub: string = await ledger.getXpub({
@@ -216,38 +254,90 @@ export async function readLedgerWalletProfile({
     });
     const vaultPolicyKeyRoot = `[${masterFingerprint}${policyOriginPath}]${policyXpub}`;
 
-    onStep?.('reserveKey');
-    const reserveOriginPath = getTriggerReserveAccountPath(network);
-    const reserveXpub: string = await session.client.getExtendedPubkey(
-      `m${reserveOriginPath}`,
-      true
-    );
-    const reserveKeyRoot = `[${masterFingerprint}${reserveOriginPath}]${reserveXpub}`;
-
-    onStep?.('reservePolicy');
-    const { WalletPolicy } = session.bitcoinApi;
-    const reservePolicy = new WalletPolicy(RESERVE_POLICY_NAME, 'wpkh(@0/**)', [
-      reserveKeyRoot
-    ]);
-    const [policyId, policyHmac] =
-      await session.client.registerWallet(reservePolicy);
-    const reserveReceipt: LedgerPolicyReceipt = {
-      name: RESERVE_POLICY_NAME,
-      descriptorTemplate: 'wpkh(@0/**)',
-      keyRoots: [reserveKeyRoot],
-      policyId: toHex(policyId),
-      policyHmac: toHex(policyHmac)
+    const getAccountKeyRoot = async (accountIndex: number) => {
+      const originPath = getReserveAccountPath(network, accountIndex);
+      const xpub: string = await ledger.getXpub({
+        session,
+        originPath
+      });
+      return `[${masterFingerprint}${originPath}]${xpub}`;
     };
 
+    onStep?.('discoverAccounts');
+    if (discoverAccounts) {
+      try {
+        const discoveryResult = await discoverAccounts(getAccountKeyRoot);
+        if (discoveryResult.accounts.length > 0) {
+          return {
+            masterFingerprint,
+            vaultPolicyKeyRoot,
+            discoveryResult,
+            offlineFallback: false
+          };
+        }
+      } catch (err) {
+        console.warn(
+          'Could not scan blockchain for Ledger accounts; falling back to default account 0 and reserve 1',
+          err
+        );
+      }
+    }
+
+    const keyRoot0 = await getAccountKeyRoot(0);
+    const keyRoot1 = await getAccountKeyRoot(DEFAULT_PRIMARY_RESERVE_ACCOUNT);
     return {
-      type: LEDGER,
       masterFingerprint,
-      account,
-      reserveKeyRoot,
       vaultPolicyKeyRoot,
-      ledgerPolicies: [reserveReceipt]
+      discoveryResult: {
+        accounts: [
+          {
+            account: 0,
+            path: `m${getReserveAccountPath(network, 0)}`,
+            keyRoot: keyRoot0,
+            externalDescriptor: getReserveAccountExternalDescriptor(keyRoot0),
+            role: 'empty',
+            balance: 0
+          }
+        ],
+        multipleReserveAccountsDetected: false,
+        fallbackReserveForNewAccount: {
+          account: DEFAULT_PRIMARY_RESERVE_ACCOUNT,
+          path: `m${getReserveAccountPath(network, DEFAULT_PRIMARY_RESERVE_ACCOUNT)}`,
+          keyRoot: keyRoot1,
+          externalDescriptor: getReserveAccountExternalDescriptor(keyRoot1),
+          role: 'empty',
+          balance: 0
+        }
+      },
+      offlineFallback: true
     };
   });
+}
+
+/**
+ * Convenience wrapper that reads the default Ledger watch-only profile
+ * (account 0 + standard reserve account) silently in one session.
+ */
+export async function readLedgerWalletProfile({
+  transport,
+  network,
+  device,
+  discoverAccounts,
+  onStep
+}: LedgerConnectionOptions & {
+  discoverAccounts?: (
+    getAccountKeyRoot: (account: number) => Promise<string>
+  ) => Promise<DiscoveredHardwareAccountsResult>;
+  onStep?: (step: 'connect' | 'discoverAccounts') => void;
+}): Promise<LedgerSigner> {
+  const profile = await readLedgerOnboardingProfile({
+    transport,
+    network,
+    ...(device !== undefined ? { device } : {}),
+    ...(discoverAccounts ? { discoverAccounts } : {}),
+    ...(onStep ? { onStep } : {})
+  });
+  return buildLedgerSignerFromSelection({ profile, selectedAccount: 0 }).signer;
 }
 
 /**

@@ -98,7 +98,11 @@ import {
 
 import { RESCUE_TX_VBYTES, TRIGGER_TX_VBYTES } from './vaultSizes';
 import { generateMnemonic } from 'bip39';
-import { parseVaultIndex, getVaultPolicyOriginPath } from './rewindPaths';
+import {
+  getVaultPolicyOriginPath,
+  parseReserveAccountFromPath,
+  parseVaultIndex
+} from './rewindPaths';
 
 export type TxHex = string;
 export type TxId = string;
@@ -888,11 +892,13 @@ export const getP2AVaultFundingBreakdown = ({
   const network = networkMapping[vault.networkId];
   const { Output } = ensureDescriptorsFactoryInstance();
   const vaultIndex = parseVaultIndex(vault.vaultPath);
+  const reserveAccount = parseReserveAccountFromPath(vault.vaultPath);
   const backupOutput = new Output({
     descriptor: getOnChainBackupDescriptor({
       signer,
       network,
-      index: vaultIndex
+      index: vaultIndex,
+      reserveAccount
     }),
     network
   });
@@ -900,7 +906,8 @@ export const getP2AVaultFundingBreakdown = ({
   const triggerReserveDescriptor = getTriggerReserveDescriptorForVaultIndex({
     signer,
     network,
-    vaultIndex
+    vaultIndex,
+    reserveAccount
   });
   const triggerReserveVout = findTriggerReserveVout({
     vaultTxHex: vault.vaultTxHex,
@@ -1947,7 +1954,8 @@ async function fetchTriggerCpfpTxFromReserve({
   const triggerReserveDescriptor = getTriggerReserveDescriptorForVaultIndex({
     signer,
     network,
-    vaultIndex: parseVaultIndex(vault.vaultPath)
+    vaultIndex: parseVaultIndex(vault.vaultPath),
+    reserveAccount: parseReserveAccountFromPath(vault.vaultPath)
   });
   const triggerReserveVout = findTriggerReserveVout({
     vaultTxHex: vault.vaultTxHex,

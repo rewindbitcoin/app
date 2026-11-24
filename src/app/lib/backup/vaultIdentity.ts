@@ -3,11 +3,12 @@
 
 import { toHex } from 'uint8array-tools';
 
-import { SOFTWARE, type Signer } from '../wallets';
+import { type Signer } from '../wallets';
 import { ensureDescriptorsFactoryInstance } from '../descriptorsFactory';
 import { getMasterNode } from '../vaultDescriptors';
 import { type NetworkId, networkMapping } from '../network';
 import { getOnChainBackupPath, getVaultPath } from '../rewindPaths';
+import { resolveReserveKeyRoot } from './reserveAccount';
 
 const extractXpubFromKeyRoot = (keyRoot: string): string => {
   const closingBracket = keyRoot.indexOf(']');
@@ -17,35 +18,31 @@ const extractXpubFromKeyRoot = (keyRoot: string): string => {
 };
 
 /**
- * Returns the deterministic Rewind2 vault identity (`m/84'/coin_type'/1073'/1/<i>`),
- * producing bit-for-bit identical `vaultId` and `vaultPath` for both software
- * and hardware wallets sharing the same seed.
+ * Returns the deterministic Rewind2 vault identity (`m/84'/coin_type'/N'/1/<i>`),
+ * producing bit-for-bit identical `vaultId` and `vaultPath` across software,
+ * hardware, and auxiliary software reserve signers.
  */
 export const getVaultIdentity = ({
   signer,
   networkId,
-  index
+  index,
+  reserveAccount
 }: {
   signer: Signer;
   networkId: NetworkId;
   index: number;
+  reserveAccount?: number | undefined;
 }) => {
   const network = networkMapping[networkId];
-  const vaultPath = getOnChainBackupPath(network, index);
-  if (signer.type !== SOFTWARE) {
-    const { BIP32 } = ensureDescriptorsFactoryInstance();
-    const xpub = extractXpubFromKeyRoot(signer.reserveKeyRoot);
-    const vaultNode = BIP32.fromBase58(xpub, network).derive(1).derive(index);
-    return {
-      vaultIndex: index,
-      vaultId: toHex(vaultNode.publicKey),
-      vaultPath
-    };
-  }
-  const mnemonic = signer.mnemonic;
-  if (!mnemonic) throw new Error('This type of signer is not supported');
-  const vaultNode = getMasterNode(mnemonic, network).derivePath(vaultPath);
-  if (!vaultNode.publicKey) throw new Error('Could not generate a vaultId');
+  const { reserveKeyRoot, account } = resolveReserveKeyRoot({
+    signer,
+    network,
+    reserveAccount
+  });
+  const { BIP32 } = ensureDescriptorsFactoryInstance();
+  const xpub = extractXpubFromKeyRoot(reserveKeyRoot);
+  const vaultNode = BIP32.fromBase58(xpub, network).derive(1).derive(index);
+  const vaultPath = getOnChainBackupPath(network, index, account);
   return {
     vaultIndex: index,
     vaultId: toHex(vaultNode.publicKey),

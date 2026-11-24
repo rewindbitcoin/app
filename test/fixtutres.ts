@@ -16,7 +16,7 @@ export const fixtures = {
     MAX_PRESIGNED_FEE_RATE_CEILING: 10000,
     LOCK_BLOCKS: 10,
     TRIGGER_FEE_RATE: 1,
-    VAULT_PATH: `m/84'/<network>'/1073'/1/<index>`,
+    VAULT_PATH: `m/84'/<network>'/1'/1/<index>`,
     expected: {
       masterFingerprint: '73c5da0a',
       unvaultKey:

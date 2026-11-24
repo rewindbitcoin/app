@@ -377,18 +377,44 @@ Rewind only connects after **Connect Ledger**. It does not scan for HTTP
 devices. The connection has been tested on the Android emulator. Physical
 Android and the iOS Simulator still need a run.
 
-The flow reads the public watch-only profile from the Ledger device:
+The flow reads the public watch-only profile from the Ledger device **silently
+(0 on-device prompts)**:
 
-- BIP84 account 0 (`m/84'/coin_type'/0'`) for normal receive/send (silent).
+- BIP84 standard account discovery (`m/84'/coin_type'/0'`, `1'`, `2'`... up
+  through the first empty account, silent):
+  - If only account `0'` has history, onboarding opens it directly with an
+    optional **"Choose a different account"** toggle (allowing the user to pick
+    `+ New account` if they prefer to keep `0'` separate).
+  - If multiple active user accounts exist, onboarding presents an account
+    selector showing each account's path and balance. Any account carrying a
+    `REW\x01` backup at `/1/0` is shown **disabled** with a *"Rewind Vault
+    Reserves (managed automatically)"* badge so it cannot be picked as a hot
+    spending account and leaves no confusing numbering gaps.
 - BIP48 P2WSH origin (`m/48'/coin_type'/0'/2'`) for vault Miniscript policies (silent).
-- BIP84 reserve/backup account (`m/84'/coin_type'/1073'`), with `/0/<i>` for
-  per-vault trigger reserves and `/1/<i>` for per-vault on-chain backup outputs,
-  plus a one-time `Rewind Reserve` (`wpkh(@0/**)`) policy registration (required
-  because Ledger's `DefaultWalletPolicy` only accepts account numbers `<= 100`).
+- Standard BIP84 reserve/backup account (`m/84'/coin_type'/N'`, `N >= 1`,
+  typically `1'`, or whichever free account does not collide with the user's
+  chosen hot account or existing non-Rewind accounts), with `/0/<i>` for
+  per-vault trigger reserves and `/1/<i>` for per-vault on-chain backup outputs
+  (`REW\x01`). Because `N <= 99` is a standard BIP84 account:
+  - Ledger exports the xpub silently and signs backup publication and P2A CPFP
+    children via `DefaultWalletPolicy` with **zero policy registration**.
+  - On fresh import (no metadata required), Rewind scans `N = 1, 2, ...` and
+    identifies an existing Rewind reserve account deterministically by checking
+    whether `/1/0` is spent into a `REW\x01` `OP_RETURN` backup (excluding it
+    from normal spendable hot accounts).
+  - Unused trigger reserve UTXOs remain automatically discoverable and
+    recoverable in any standard BIP84 wallet (Ledger Live, Sparrow, Electrum)
+    from the seed alone if the user stops using Rewind.
+- Future hardware signers that cannot sign P2A or v3 fee children (such as
+  BitBox02) can pair with a dedicated auxiliary software wallet that uses its
+  own standard BIP84 account `0'` (`m/84'/coin_type'/0'`) through the exact same
+  `reserveKeyRoot` derivation, backup, and discovery primitives.
 - Public registration receipts (`policyId` + `policyHmac`) are cached on the
-  watch-only `Signer`; the recovery secret path `m/1073'/coin_type'/2'` is never
-  cached or persisted and is exported in memory only during vault creation or
-  fresh-app recovery.
+  watch-only `Signer` (`ledgerPolicies`) solely for `Rewind Vault` Miniscript
+  spends; the recovery secret path `m/1073'/coin_type'/2'` is never cached or
+  persisted and is exported in memory only during vault creation or explicit
+  fresh-app vault decryption (triggered automatically in the UI only when
+  watch-only sync detects unrecovered `REW\x01` backups on-chain).
 
 Balance, history, receiving (with on-device address verification), sending
 (including delayed unfrozen vault spends via registered `Rewind Vault`
@@ -397,15 +423,17 @@ XChaCha20-Poly1305 AEAD on-chain backup (`REW\x01`, single `OP_RETURN` for
 software / capable signers at 351 vB worst case, or ordered `<= 80`-byte
 `OP_RETURN` outputs for Ledger at 383 vB worst case), P2A trigger/accelerate
 CPFP (with full `nonWitnessUtxo` for the P2A anchor), rescue (no device
-required for the pre-signed parent), and fresh-app on-chain vault recovery are
-implemented over the transport-agnostic `src/app/lib/hww/ledger.ts` adapter and
-`SpeculosTransport` for regtest development builds. Both software and hardware
-wallets share the exact same Rewind2 derivation paths (`m/48'/c'/0'/2'`,
-`m/84'/c'/1073'`, and `m/1073'/c'/2'`) and encrypted backup format so a seed is
-portable across software and hardware wallets while preserving Rewind1 legacy
-P2P Community Backup recovery (`m/1073'/c'/0'/<i>` and `m/1073'/c'/1'/0`). For
-an isolated regtest backend on a fresh emulator profile, set the existing
-regtest defaults before starting Metro:
+required for the pre-signed parent), and watch-only detection + fresh-app
+on-chain vault recovery are implemented over the transport-agnostic
+`src/app/lib/hww/ledger.ts` adapter and `SpeculosTransport` for regtest
+development builds. Both software and hardware wallets share the exact same
+Rewind2 derivation paths (`m/48'/c'/0'/2'`, standard BIP84 `m/84'/c'/N'` with
+`N >= 1` for primary seeds or `0'` for a dedicated auxiliary software wallet,
+and `m/1073'/c'/2'`) and encrypted backup format so a seed is portable across
+software and hardware wallets while preserving Rewind1 legacy P2P Community
+Backup recovery (`m/1073'/c'/0'/<i>` and `m/1073'/c'/1'/0`). For an isolated
+regtest backend on a fresh emulator profile, set the existing regtest defaults
+before starting Metro:
 
 ```sh
 REGTEST_HOST_NAME=10.0.2.2 \

@@ -56,6 +56,7 @@ import React, {
   type Context,
   ReactNode,
   useEffect,
+  useMemo,
   useState,
   useCallback,
   useRef
@@ -77,16 +78,23 @@ import { batchedUpdates } from '../../common/lib/batchedUpdates';
 import { fetchP2PVaults } from '../lib/backup/p2p';
 import { getWalletDataCipherKey } from '../lib/backup/shared';
 import {
-  getTriggerReserveAccountPath,
+  isOnChainBackupVaultPath,
+  parseReserveAccountFromPath,
   parseVaultIndex
 } from '../lib/rewindPaths';
 import {
   countUnrecoveredOnChainBackups,
   createOnChainBackupTx,
+  discoverOnChainReserveAccount,
   fetchOnChainVaults,
   getOnChainBackupDescriptor,
   ONCHAIN_BACKUP_PRE_BROADCAST_ERROR_PREFIX
 } from '../lib/backup/onchain';
+import {
+  getReserveAccountExternalDescriptor,
+  getReserveKeyRootFromMnemonic,
+  resolveReserveKeyRoot
+} from '../lib/backup/reserveAccount';
 
 type DiscoveryExport = ReturnType<DiscoveryInstance['export']>;
 type DescriptorWithIndex = { descriptor: string; index: number };
@@ -561,7 +569,7 @@ const WalletProviderRaw = ({
   // then, once the signers is retrieved i'll be able to retrieve the rest,
   // which depends on the signers cipher key which is used to encrypt the
   // rest of the data
-  const [signers, setSigners, , clearSignersCache, signersStorageStatus] =
+  const [rawSigners, setSigners, , clearSignersCache, signersStorageStatus] =
     useStorage<Signers>(
       canInitSigners ? `SIGNERS_${activeWallet.walletId}` : undefined,
       SERIALIZABLE,
@@ -570,6 +578,31 @@ const WalletProviderRaw = ({
       signersCipherKey, // cipher key
       t('app.secureStorageAuthenticationPrompt')
     );
+  // Attach the wallet's discovered standard BIP84 reserve account key root to
+  // software signers in memory so biometric-protected `SIGNERS` storage is
+  // never rewritten during sync.
+  const signers = useMemo<Signers | undefined>(() => {
+    if (!rawSigners) return rawSigners;
+    const primary = rawSigners[0];
+    if (
+      !primary ||
+      primary.type !== 'SOFTWARE' ||
+      !primary.mnemonic ||
+      !activeWallet?.networkId ||
+      activeWallet.reserveAccountIndex === undefined
+    )
+      return rawSigners;
+    const reserveKeyRoot = getReserveKeyRootFromMnemonic({
+      mnemonic: primary.mnemonic,
+      network: networkMapping[activeWallet.networkId],
+      account: activeWallet.reserveAccountIndex
+    });
+    if (primary.reserveKeyRoot === reserveKeyRoot) return rawSigners;
+    return {
+      ...rawSigners,
+      0: { ...primary, reserveKeyRoot }
+    };
+  }, [rawSigners, activeWallet?.networkId, activeWallet?.reserveAccountIndex]);
   const hardwareAccountOnly =
     signers?.[0] !== undefined && signers[0].type !== 'SOFTWARE';
 
@@ -2845,22 +2878,81 @@ const WalletProviderRaw = ({
           source: 'p2p'
         });
 
-        const onChainBackupPrefix = `m${getTriggerReserveAccountPath(network)}/1/`;
-        const highestKnownOnChainVaultIndex = Object.values(
+        const existingOnChainVaults = Object.values(
           updatedVaultsAfterP2P
-        ).reduce(
+        ).filter(vault => isOnChainBackupVaultPath(vault.vaultPath, network));
+
+        // Resolve the standard BIP84 reserve/backup account (`N >= 1`).
+        // For software wallets without existing on-chain vaults yet, check the
+        // chain so we never collide with a user account created in another
+        // standard wallet before vault 0 is created.
+        let syncSigner = signer;
+        let discoveredReserveAccountIndex: number | undefined =
+          activeWallet.reserveAccountIndex;
+        if (signer.type === 'SOFTWARE' && signer.mnemonic) {
+          const lockedReserveAccount =
+            existingOnChainVaults.length > 0
+              ? (parseReserveAccountFromPath(
+                  existingOnChainVaults[0]!.vaultPath
+                ) ?? activeWallet.reserveAccountIndex)
+              : undefined;
+          if (lockedReserveAccount !== undefined) {
+            discoveredReserveAccountIndex = lockedReserveAccount;
+            syncSigner = {
+              ...signer,
+              reserveKeyRoot: getReserveKeyRootFromMnemonic({
+                mnemonic: signer.mnemonic,
+                network,
+                account: lockedReserveAccount
+              })
+            };
+          } else {
+            const softwareMnemonic = signer.mnemonic;
+            const { result: discoveredReserve } = await netRequestRef.current({
+              id: 'discoverReserveAccount',
+              whenToastErrors,
+              requirements: { explorerReachable: true },
+              func: () =>
+                discoverOnChainReserveAccount({
+                  discovery,
+                  getAccountKeyRoot: account =>
+                    getReserveKeyRootFromMnemonic({
+                      mnemonic: softwareMnemonic,
+                      network,
+                      account
+                    }),
+                  network,
+                  gapLimit
+                })
+            });
+            if (activeWallet.walletId !== walletIdRef.current) {
+              setSyncingBlockchain(activeWallet.walletId, false);
+              return;
+            }
+            if (discoveredReserve) {
+              discoveredReserveAccountIndex = discoveredReserve.account;
+              syncSigner = {
+                ...signer,
+                reserveKeyRoot: discoveredReserve.reserveKeyRoot
+              };
+            }
+          }
+        }
+        const reserveExternalDescriptor = getReserveAccountExternalDescriptor(
+          resolveReserveKeyRoot({ signer: syncSigner, network }).reserveKeyRoot
+        );
+
+        const highestKnownOnChainVaultIndex = existingOnChainVaults.reduce(
           (highestIndex, vault) =>
-            vault.vaultPath.startsWith(onChainBackupPrefix)
-              ? Math.max(highestIndex, parseVaultIndex(vault.vaultPath))
-              : highestIndex,
+            Math.max(highestIndex, parseVaultIndex(vault.vaultPath)),
           -1
         );
         const firstOnChainBackupIndexToCheck =
           highestKnownOnChainVaultIndex + 1;
         // Hardware wallets never cache the recovery secret: do a watch-only
-        // check on `m/84'/c'/1073'/1/*` to detect encrypted on-chain backups
+        // check on `m/84'/c'/N'/1/*` to detect encrypted on-chain backups
         // not yet restored locally, so the UI prompts decryption only when needed.
-        if (signer.type !== 'SOFTWARE') {
+        if (syncSigner.type !== 'SOFTWARE') {
           const { result: unrecoveredCount } = await netRequestRef.current({
             id: 'unrecoveredHardwareVaults',
             whenToastErrors,
@@ -2868,7 +2960,7 @@ const WalletProviderRaw = ({
             func: () =>
               countUnrecoveredOnChainBackups({
                 discovery,
-                signer,
+                signer: syncSigner,
                 networkId: activeWallet.networkId,
                 knownVaults: updatedVaultsAfterP2P
               })
@@ -2884,7 +2976,7 @@ const WalletProviderRaw = ({
             );
         }
         const { result: onChainVaults } =
-          signer.type === 'SOFTWARE'
+          syncSigner.type === 'SOFTWARE'
             ? await netRequestRef.current({
                 id: 'onChainVaults',
                 errorMessage: (message: string) =>
@@ -2894,7 +2986,7 @@ const WalletProviderRaw = ({
                 func: () =>
                   fetchOnChainVaults({
                     discovery,
-                    signer,
+                    signer: syncSigner,
                     networkId: activeWallet.networkId,
                     firstIndexToCheck: firstOnChainBackupIndexToCheck
                   })
@@ -2922,7 +3014,7 @@ const WalletProviderRaw = ({
               updatedVaults,
               vaultsStatuses,
               discovery.getExplorer(),
-              signer,
+              syncSigner,
               network
             )
         });
@@ -3015,7 +3107,9 @@ const WalletProviderRaw = ({
               setSyncingBlockchain(activeWallet.walletId, false);
               return;
             }
-            const usedAccounts = discovery.getUsedAccounts();
+            const usedAccounts = discovery
+              .getUsedAccounts()
+              .filter(account => account !== reserveExternalDescriptor);
             if (usedAccounts.length)
               for (const usedAccount of usedAccounts)
                 updatedAccounts[usedAccount] = { discard: false };
@@ -3105,13 +3199,36 @@ const WalletProviderRaw = ({
           //Already upated Read TAGsijufnviudsgndsf
           //if (accounts !== updatedAccounts) setAccounts(updatedAccounts);
 
-          if (lastP2PBackupVaultIndex !== undefined)
-            setActiveWallet(currentWallet =>
-              currentWallet?.walletId === activeWallet.walletId &&
-              currentWallet.lastP2PBackupVaultIndex !== lastP2PBackupVaultIndex
-                ? { ...currentWallet, lastP2PBackupVaultIndex }
-                : currentWallet
-            );
+          if (
+            lastP2PBackupVaultIndex !== undefined ||
+            discoveredReserveAccountIndex !== undefined
+          )
+            setActiveWallet(currentWallet => {
+              if (currentWallet?.walletId !== activeWallet.walletId)
+                return currentWallet;
+              const nextP2P =
+                lastP2PBackupVaultIndex !== undefined
+                  ? lastP2PBackupVaultIndex
+                  : currentWallet.lastP2PBackupVaultIndex;
+              const nextReserve =
+                discoveredReserveAccountIndex !== undefined
+                  ? discoveredReserveAccountIndex
+                  : currentWallet.reserveAccountIndex;
+              if (
+                currentWallet.lastP2PBackupVaultIndex === nextP2P &&
+                currentWallet.reserveAccountIndex === nextReserve
+              )
+                return currentWallet;
+              return {
+                ...currentWallet,
+                ...(nextP2P !== undefined
+                  ? { lastP2PBackupVaultIndex: nextP2P }
+                  : {}),
+                ...(nextReserve !== undefined
+                  ? { reserveAccountIndex: nextReserve }
+                  : {})
+              };
+            });
           if (vaults !== updatedVaults) setVaults(updatedVaults);
           if (vaultsStatuses !== updatedVaultsStatuses)
             setVaultsStatuses(updatedVaultsStatuses);
@@ -3168,6 +3285,7 @@ const WalletProviderRaw = ({
     setSyncingBlockchain,
     setUnrecoveredHardwareVaultsCount,
     activeWallet?.walletId,
+    activeWallet?.reserveAccountIndex,
     accounts,
     t,
     discovery,

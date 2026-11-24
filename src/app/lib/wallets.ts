@@ -47,20 +47,31 @@ export type LedgerPolicyReceipt = {
 export type Signer = {
   masterFingerprint: string;
   signerName?: string;
+  /**
+   * Public standard BIP84 reserve/backup account root: `[fp/84'/c'/N']xpub`.
+   * `/0/<i>` holds per-vault trigger fee reserves; `/1/<i>` holds on-chain
+   * backup outputs (`REW\x01`).
+   *
+   * - Primary software and HWW signers use the first free standard BIP84
+   *   account `N >= 1` (typically `1'`), or whichever `N >= 1` already has a
+   *   `REW\x01` backup at `/1/0`.
+   * - A dedicated auxiliary software reserve wallet (e.g. for BitBox02) uses
+   *   its standard account `0'` (`[auxFp/84'/c'/0']auxXpub`) with the exact
+   *   same derivation and discovery helpers.
+   */
+  reserveKeyRoot?: string;
 } & (
   | { type: typeof SOFTWARE; mnemonic?: string }
   | {
       type: typeof LEDGER;
-      // Public receiving descriptor; no live connection or recovery secret.
+      // Public receiving descriptor (`wpkh([fp/84'/c'/0']xpub/0/*)`).
       account: Account;
-      // Public BIP84 reserve/backup account root: `[fp/84'/c'/1073']xpub`.
-      // `/0/<i>` is the per-vault trigger reserve; `/1/<i>` is the on-chain backup output.
+      // Public BIP84 reserve/backup account root (`[fp/84'/c'/N']xpub`, N >= 1).
       reserveKeyRoot: string;
-      // Public BIP48 P2WSH vault policy root: `[fp/48'/c'/0'/2']xpub`.
+      // Public BIP48 P2WSH vault policy root (`[fp/48'/c'/0'/2']xpub`).
       vaultPolicyKeyRoot: string;
-      // Cached public Ledger policy registration receipts (HMACs). Never a secret.
-      // Ledger does not store policies in device flash; keeping the receipt
-      // avoids re-approving the same policy on subsequent spends.
+      // Cached public Ledger policy registration receipts (HMACs) for
+      // `Rewind Vault` Miniscript spends. Never a secret.
       ledgerPolicies: LedgerPolicyReceipt[];
       mnemonic?: never;
     }
@@ -151,6 +162,13 @@ export type Wallet = {
    * index. New on-chain vault creation must choose an index above this value.
    */
   lastP2PBackupVaultIndex?: number;
+  /**
+   * Standard BIP84 account index (`N >= 1`, typically `1`) assigned or
+   * discovered for this wallet's Rewind2 trigger reserves (`/0/<i>`) and
+   * on-chain backups (`/1/<i>`). Stored on `Wallet` (public metadata) so
+   * software wallets never need to rewrite biometric-protected `SIGNERS`.
+   */
+  reserveAccountIndex?: number;
   networkId: NetworkId;
   /**
    * Signers are small string text which may contain the mnemonic (when using

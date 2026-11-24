@@ -79,14 +79,20 @@ export default {
     software: 'Billetera software',
     ledger: 'Ledger (Speculos)',
     setupDescription:
-      'Añade o recupera tu cuenta SegWit nativa y la política Rewind Reserve desde tu Ledger. Solo se guardan los datos públicos de la cuenta.',
+      'Añade o recupera tu cuenta SegWit nativa desde tu Ledger. Rewind guarda las reservas de comisión de tus bóvedas en una cuenta SegWit estándar separada para que sigan siendo recuperables en cualquier billetera Bitcoin estándar. Solo se guardan datos públicos.',
     connect: 'Conectar Ledger',
     accountReady: 'Cuenta lista',
     openWallet: 'Abrir billetera',
-    approveReserveKey:
-      'Aprueba la exportación de la clave pública Rewind Reserve en tu dispositivo.',
-    approveReservePolicy:
-      'Revisa y registra la política de cuenta «Rewind Reserve» en tu dispositivo.',
+    discoveringReserveAccount:
+      'Buscando tus cuentas SegWit estándar...',
+    selectAccountTitle: 'Elige qué cuenta gestionar en Rewind',
+    accountNumber: 'Cuenta #{{number}}',
+    newAccountOption: '+ Nueva cuenta',
+    reserveAccountBadge: 'Reservas de bóvedas Rewind (gestionada automáticamente)',
+    chooseDifferentAccount: 'Elegir otra cuenta',
+    hideAccountPicker: 'Ocultar lista de cuentas',
+    multipleReserveAccountsWarning:
+      'Se detectó más de una cuenta con copias de bóvedas Rewind en esta semilla. Rewind seleccionó automáticamente {{path}}.',
     approveRecoverySecret:
       'Aprueba la exportación de la clave de recuperación en tu dispositivo (solo en memoria, nunca se guarda).',
     approveFundingTx:

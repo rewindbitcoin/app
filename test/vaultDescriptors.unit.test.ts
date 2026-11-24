@@ -62,7 +62,7 @@ describe('vaultDescriptors unit tests', () => {
       masterFingerprint,
       type: 'LEDGER',
       account: expected.defaultAccount,
-      reserveKeyRoot: `[${masterFingerprint}/84'/1'/1073']tpubDummyReserve`,
+      reserveKeyRoot: `[${masterFingerprint}/84'/1'/1']tpubDummyReserve`,
       vaultPolicyKeyRoot: `[${masterFingerprint}/48'/1'/0'/2']tpubDummyPolicy`,
       ledgerPolicies: []
     };
