@@ -33,6 +33,7 @@ import {
   isHardwareUserRejection,
   type HardwareVaultCreationStep
 } from '../lib/hww/hardwareSigner';
+import type { PendingHardwareVaultPackage } from '../lib/hww/pendingVaultPackage';
 import { ONCHAIN_BACKUP_PRE_BROADCAST_ERROR_PREFIX } from '../lib/backup/onchain';
 import {
   getVaultCreationChangeOutputRef,
@@ -72,7 +73,9 @@ export default function HardwareVaultReview({
     getChangeDescriptorWithNextIndex,
     pushVaultRegisterWTAndUpdateStates,
     setWalletLabelTextsIfEmpty,
-    updateLedgerPolicies
+    updateLedgerPolicies,
+    savePendingHardwareVault,
+    clearPendingHardwareVault
   } = useWallet();
   const navigation = useNavigation<NavigationPropsByScreenId['CREATE_VAULT']>();
   const mountedRef = useRef(true);
@@ -104,12 +107,11 @@ export default function HardwareVaultReview({
   const [step, setStep] = useState<CreationStep>('idle');
   const [error, setError] = useState('');
   // Once both setup and backup txs are signed and verified locally, keep them
-  // so a transient broadcast failure retries the exact same package instead of
+  // in both component state and durable storage so a transient broadcast
+  // failure or app restart retries the exact same package instead of
   // re-signing a duplicate vault.
-  const [signedPackage, setSignedPackage] = useState<{
-    vault: Vault;
-    backupTxHex: string;
-  }>();
+  const [signedPackage, setSignedPackage] =
+    useState<PendingHardwareVaultPackage>();
 
   const busy = step !== 'idle';
   const walletId = wallet.walletId;
@@ -217,7 +219,7 @@ export default function HardwareVaultReview({
   );
 
   const broadcastSignedPackage = useCallback(
-    async (pkg: { vault: Vault; backupTxHex: string }) => {
+    async (pkg: PendingHardwareVaultPackage) => {
       setStep('broadcast');
       setError('');
       const { status: pushStatus } = await netRequest({
@@ -226,25 +228,34 @@ export default function HardwareVaultReview({
         func: () =>
           pushVaultRegisterWTAndUpdateStates(
             pkg.vault,
-            vaultSettings.customChangeDescriptorWithIndex,
+            pkg.customChangeDescriptorWithIndex,
             pkg.backupTxHex
           )
       });
-      if (!mountedRef.current) return;
       if (pushStatus === 'SUCCESS') {
+        try {
+          await clearPendingHardwareVault();
+        } catch (clearError) {
+          console.warn(
+            'Could not clear pending hardware vault package',
+            clearError
+          );
+        }
+        if (!mountedRef.current) return;
         setStep('idle');
         await saveLabelsAndFinish(pkg);
       } else {
+        if (!mountedRef.current) return;
         setStep('idle');
         setError(t('hardwareWallet.broadcastRetryHint'));
       }
     },
     [
+      clearPendingHardwareVault,
       netRequest,
       pushVaultRegisterWTAndUpdateStates,
       saveLabelsAndFinish,
-      t,
-      vaultSettings.customChangeDescriptorWithIndex
+      t
     ]
   );
 
@@ -290,8 +301,30 @@ export default function HardwareVaultReview({
         onPoliciesUpdated: updateLedgerPolicies
       });
       if (!mountedRef.current) return;
-      setSignedPackage(pkg);
-      await broadcastSignedPackage(pkg);
+      const pendingPkg: PendingHardwareVaultPackage = {
+        vault: pkg.vault,
+        backupTxHex: pkg.backupTxHex,
+        ...(vaultSettings.customChangeDescriptorWithIndex
+          ? {
+              customChangeDescriptorWithIndex:
+                vaultSettings.customChangeDescriptorWithIndex
+            }
+          : {}),
+        vaultName,
+        createVaultTxLabel,
+        createdAt: Math.floor(Date.now() / 1000)
+      };
+      try {
+        await savePendingHardwareVault(pendingPkg);
+      } catch (persistError) {
+        console.warn(
+          'Could not persist pending hardware vault package before broadcast',
+          persistError
+        );
+      }
+      if (!mountedRef.current) return;
+      setSignedPackage(pendingPkg);
+      await broadcastSignedPackage(pendingPkg);
     } catch (err) {
       if (!mountedRef.current) return;
       setStep('idle');

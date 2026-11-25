@@ -115,6 +115,19 @@ export default {
       'Revisa y registra la política «Rewind Vault» en tu dispositivo para gastar esta bóveda descongelada.',
     approveTriggerCpfpTx:
       'Revisa y firma la transacción de comisión de descongelado en tu dispositivo. El ancla P2A de 0 sat aparece como entrada externa.',
+    approveRescueCpfpTx:
+      'Revisa y firma la transacción de comisión de rescate en tu dispositivo. El ancla P2A aparece como entrada externa.',
+    pendingBroadcastBanner:
+      'Hay una bóveda firmada pendiente de terminar de transmitirse. Reintenta para enviar exactamente el mismo paquete sin volver a firmar.',
+    discardPendingBroadcast: 'Descartar',
+    discardPendingBroadcastConfirmTitle: '¿Descartar bóveda pendiente?',
+    discardPendingBroadcastConfirmMessage:
+      'Descártala solo si la transacción de financiación nunca llegó a transmitirse. Si ya se envió, mantenla y reintenta el envío para publicar también la copia cifrada.',
+    alreadyAddedBadge: 'Ya añadida en Rewind ({{walletName}})',
+    duplicateAccountNotice:
+      'Esta cuenta ya está añadida como «{{walletName}}». Abre la billetera existente o elige otra cuenta.',
+    openExistingWallet: 'Abrir billetera existente',
+    networkLabel: 'Red',
     verifyAddressOnDevice: 'Verificar dirección en el dispositivo',
     verifyAddressHint:
       'Compara y confirma la dirección que aparece en tu dispositivo.',

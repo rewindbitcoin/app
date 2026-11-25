@@ -15,6 +15,7 @@ import Transactions from '../components/Transactions';
 import RefreshIconAnimated from '../components/RefreshIconAnimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  Alert,
   View,
   Text,
   Pressable,
@@ -62,6 +63,12 @@ import { useFaucet } from '../hooks/useFaucet';
 import { useWallet } from '../hooks/useWallet';
 import { walletTitle } from '../lib/wallets';
 import { isHardwareUserRejection } from '../lib/hww/hardwareSigner';
+import { transactionFromHex } from '../lib/bitcoin';
+import {
+  getVaultCreationChangeOutputRef,
+  getVaultOutputRef,
+  getVaultTriggerReserveOutputRef
+} from '../lib/vaultLabels';
 import { useSecureStorageInfo } from '../../common/contexts/SecureStorageInfoContext';
 import { useNetStatus } from '../hooks/useNetStatus';
 
@@ -138,16 +145,142 @@ const WalletHomeScreen = () => {
     syncWatchtowerRegistration,
     unrecoveredHardwareVaultsCount,
     recoverHardwareVaults,
+    pendingHardwareVault,
+    clearPendingHardwareVault,
+    pushVaultRegisterWTAndUpdateStates,
+    setWalletLabelTextsIfEmpty,
     pushToken,
     setPushToken
   } = useWallet();
+  const { netRequest } = useNetStatus();
   const toast = useToast();
   const signer = signers?.[0];
   const isHardwareWallet = signer !== undefined && signer.type !== 'SOFTWARE';
   const [hardwareRecoveryStep, setHardwareRecoveryStep] = useState<
     'idle' | 'connect' | 'recoverySecret' | 'scanning'
   >('idle');
+  const [retryingPendingVault, setRetryingPendingVault] =
+    useState<boolean>(false);
   const tabs = [t('wallet.vaultTab'), t('wallet.historyTab')];
+
+  useEffect(() => {
+    if (pendingHardwareVault && vaults?.[pendingHardwareVault.vault.vaultId]) {
+      clearPendingHardwareVault().catch(err =>
+        console.warn('Could not clear already-synced pending vault', err)
+      );
+    }
+  }, [clearPendingHardwareVault, pendingHardwareVault, vaults]);
+
+  const handleRetryPendingHardwareVault = useCallback(async () => {
+    if (!pendingHardwareVault || !signer || retryingPendingVault) return;
+    setRetryingPendingVault(true);
+    try {
+      const { status: pushStatus } = await netRequest({
+        whenToastErrors: 'ON_ANY_ERROR',
+        errorMessage: message => t('createVault.vaultPushError', { message }),
+        func: () =>
+          pushVaultRegisterWTAndUpdateStates(
+            pendingHardwareVault.vault,
+            pendingHardwareVault.customChangeDescriptorWithIndex,
+            pendingHardwareVault.backupTxHex
+          )
+      });
+      if (pushStatus === 'SUCCESS') {
+        await clearPendingHardwareVault();
+        try {
+          const { vault, backupTxHex, vaultName, createVaultTxLabel } =
+            pendingHardwareVault;
+          const autoLabelEntries: Array<{
+            type: 'tx' | 'addr' | 'output';
+            ref: string;
+            label: string;
+          }> = [
+            { type: 'output', ref: getVaultOutputRef(vault), label: vaultName },
+            {
+              type: 'addr',
+              ref: vault.coldAddress,
+              label: t('wallet.vault.actionLabels.emergencyAddress', {
+                vaultName
+              })
+            },
+            {
+              type: 'tx',
+              ref: transactionFromHex(vault.vaultTxHex).txId,
+              label: createVaultTxLabel
+            },
+            {
+              type: 'tx',
+              ref: transactionFromHex(backupTxHex).txId,
+              label: t('wallet.vault.actionLabels.onChainBackup', { vaultName })
+            }
+          ];
+          const triggerReserveRef = getVaultTriggerReserveOutputRef({
+            vault,
+            signer
+          });
+          if (triggerReserveRef)
+            autoLabelEntries.push({
+              type: 'output',
+              ref: triggerReserveRef,
+              label: t('wallet.vault.actionLabels.unfreezeFeeReserve', {
+                vaultName
+              })
+            });
+          const changeRef = getVaultCreationChangeOutputRef({ vault, signer });
+          if (changeRef)
+            autoLabelEntries.push({
+              type: 'output',
+              ref: changeRef,
+              label: t('wallet.vault.actionLabels.vaultCreationChange', {
+                vaultName
+              })
+            });
+          if (autoLabelEntries.length)
+            await setWalletLabelTextsIfEmpty(autoLabelEntries);
+        } catch (labelErr) {
+          console.warn(
+            'Failed to save retried hardware vault labels',
+            labelErr
+          );
+        }
+        toast.show(t('createVault.vaultSuccess'), {
+          type: 'success',
+          duration: 4000
+        });
+      }
+    } finally {
+      setRetryingPendingVault(false);
+    }
+  }, [
+    clearPendingHardwareVault,
+    netRequest,
+    pendingHardwareVault,
+    pushVaultRegisterWTAndUpdateStates,
+    retryingPendingVault,
+    setWalletLabelTextsIfEmpty,
+    signer,
+    t,
+    toast
+  ]);
+
+  const handleDiscardPendingHardwareVault = useCallback(() => {
+    Alert.alert(
+      t('hardwareWallet.discardPendingBroadcastConfirmTitle'),
+      t('hardwareWallet.discardPendingBroadcastConfirmMessage'),
+      [
+        { text: t('cancelButton'), style: 'cancel' },
+        {
+          text: t('hardwareWallet.discardPendingBroadcast'),
+          style: 'destructive',
+          onPress: () => {
+            clearPendingHardwareVault().catch(err =>
+              console.warn('Could not discard pending hardware vault', err)
+            );
+          }
+        }
+      ]
+    );
+  }, [clearPendingHardwareVault, t]);
 
   const handleRecoverHardwareVaults = useCallback(async () => {
     if (hardwareRecoveryStep !== 'idle') return;
@@ -696,6 +829,36 @@ const WalletHomeScreen = () => {
               marginBottom: walletButtonsHeight + insets.bottom + 8 * 4
             }}
           >
+            {isHardwareWallet &&
+              pendingHardwareVault &&
+              discoveryReady &&
+              explorerReachable && (
+                <View
+                  testID="pending-hardware-vault-banner"
+                  className="mb-4 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 gap-2"
+                >
+                  <Text className="text-sm text-amber-950">
+                    {t('hardwareWallet.pendingBroadcastBanner')}
+                  </Text>
+                  <View className="flex-row flex-wrap items-center gap-2">
+                    <Button
+                      testID="retry-pending-hardware-vault"
+                      loading={retryingPendingVault}
+                      disabled={retryingPendingVault}
+                      onPress={handleRetryPendingHardwareVault}
+                    >
+                      {t('hardwareWallet.retryBroadcast')}
+                    </Button>
+                    <Button
+                      mode="text"
+                      disabled={retryingPendingVault}
+                      onPress={handleDiscardPendingHardwareVault}
+                    >
+                      {t('hardwareWallet.discardPendingBroadcast')}
+                    </Button>
+                  </View>
+                </View>
+              )}
             {isHardwareWallet &&
               (unrecoveredHardwareVaultsCount > 0 ||
                 hardwareRecoveryStep !== 'idle') &&

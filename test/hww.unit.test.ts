@@ -33,9 +33,14 @@ import {
   getReserveKeyRootFromMnemonic
 } from '../dist/src/app/lib/backup/reserveAccount';
 import {
+  findDuplicateHardwareAccount,
   readHardwareOnboardingProfile,
   resolveHardwareOnboardingSelection
 } from '../dist/src/app/lib/hww/onboarding';
+import {
+  broadcastOrResumeVaultPackage,
+  getPendingHardwareVaultStorageKey
+} from '../dist/src/app/lib/hww/pendingVaultPackage';
 import {
   getBackupPayloadChunkSizes,
   getOnChainBackupPayloadBytes,
@@ -1240,5 +1245,210 @@ describe('unified Rewind2 HWW + software protocol, AEAD backup, CPFP and delayed
         externalReserve: { keyRoot: hwKeyRoot0, account: 0 }
       })
     ).toThrow(/cannot be the same/i);
+  });
+
+  test('detects duplicate hardware accounts per network/fingerprint/descriptor', () => {
+    const hwMnemonic = fixtures.edge2edge.MNEMONIC;
+    const hwFp = toHex(getMasterNode(hwMnemonic, network).fingerprint);
+    const keyRoot0 = getReserveKeyRootFromMnemonic({
+      mnemonic: hwMnemonic,
+      network,
+      account: 0
+    });
+    const keyRoot1 = getReserveKeyRootFromMnemonic({
+      mnemonic: hwMnemonic,
+      network,
+      account: 1
+    });
+    const desc0 = getReserveAccountExternalDescriptor(keyRoot0);
+    const desc1 = getReserveAccountExternalDescriptor(keyRoot1);
+
+    const existing = [
+      {
+        walletId: 3,
+        walletName: 'Ledger',
+        networkId: 'REGTEST' as const,
+        masterFingerprint: hwFp,
+        account: desc0
+      }
+    ];
+
+    expect(
+      findDuplicateHardwareAccount({
+        existingAccounts: existing,
+        networkId: 'REGTEST',
+        masterFingerprint: hwFp.toUpperCase(),
+        accountDescriptor: desc0
+      })
+    ).toEqual(existing[0]);
+
+    // Different account index, different network, or different fingerprint is not a duplicate
+    expect(
+      findDuplicateHardwareAccount({
+        existingAccounts: existing,
+        networkId: 'REGTEST',
+        masterFingerprint: hwFp,
+        accountDescriptor: desc1
+      })
+    ).toBeUndefined();
+    expect(
+      findDuplicateHardwareAccount({
+        existingAccounts: existing,
+        networkId: 'BITCOIN',
+        masterFingerprint: hwFp,
+        accountDescriptor: desc0
+      })
+    ).toBeUndefined();
+    expect(
+      findDuplicateHardwareAccount({
+        existingAccounts: existing,
+        networkId: 'REGTEST',
+        masterFingerprint: 'deadbeef',
+        accountDescriptor: desc0
+      })
+    ).toBeUndefined();
+  });
+
+  test('resumes partial hardware vault broadcasts without re-signing', async () => {
+    expect(getPendingHardwareVaultStorageKey(12)).toBe(
+      'PENDING_HARDWARE_VAULT_12'
+    );
+
+    const fundingTx = new Transaction();
+    fundingTx.version = 3;
+    fundingTx.addInput(new Uint8Array(32).fill(1), 0);
+    fundingTx.addOutput(new Uint8Array([0x51, 0x02, 0x4e, 0x73]), BigInt(1000));
+    const backupTx = new Transaction();
+    backupTx.version = 3;
+    backupTx.addInput(fundingTx.getHash(), 0);
+    backupTx.addOutput(
+      payments.embed({ data: [Uint8Array.from([0x52, 0x45, 0x57, 0x01])] })
+        .output!,
+      BigInt(0)
+    );
+    const vault = { vaultTxHex: fundingTx.toHex() };
+    const backupTxHex = backupTx.toHex();
+    const fundingTxId = fundingTx.getId();
+    const backupTxId = backupTx.getId();
+
+    // 1. Clean package broadcast
+    const pushTxPackageOk = jest.fn(async () => undefined);
+    const pushTxUnused = jest.fn(async () => undefined);
+    await expect(
+      broadcastOrResumeVaultPackage({
+        vault,
+        backupTxHex,
+        pushTxPackage: pushTxPackageOk,
+        pushTx: pushTxUnused,
+        fetchTx: async () => undefined
+      })
+    ).resolves.toBe('package');
+    expect(pushTxPackageOk).toHaveBeenCalledTimes(1);
+    expect(pushTxUnused).not.toHaveBeenCalled();
+
+    // 2. Partial failure: funding already visible on-chain/mempool, backup missing -> broadcasts backup only
+    const pushTxBackup = jest.fn(async () => undefined);
+    await expect(
+      broadcastOrResumeVaultPackage({
+        vault,
+        backupTxHex,
+        pushTxPackage: async () => {
+          throw new Error('txn-already-in-mempool');
+        },
+        pushTx: pushTxBackup,
+        fetchTx: async txId =>
+          txId === fundingTxId ? vault.vaultTxHex : undefined
+      })
+    ).resolves.toBe('backup-only');
+    expect(pushTxBackup).toHaveBeenCalledWith(backupTxHex);
+
+    // 3. Both already confirmed/in-mempool -> succeeds without re-pushing
+    const pushTxNone = jest.fn(async () => undefined);
+    await expect(
+      broadcastOrResumeVaultPackage({
+        vault,
+        backupTxHex,
+        pushTxPackage: async () => {
+          throw new Error('missing-inputs');
+        },
+        pushTx: pushTxNone,
+        fetchTx: async txId =>
+          txId === fundingTxId
+            ? vault.vaultTxHex
+            : txId === backupTxId
+              ? backupTxHex
+              : undefined
+      })
+    ).resolves.toBe('already-broadcast');
+    expect(pushTxNone).not.toHaveBeenCalled();
+
+    // 4. Neither visible -> rethrows original package broadcast error
+    await expect(
+      broadcastOrResumeVaultPackage({
+        vault,
+        backupTxHex,
+        pushTxPackage: async () => {
+          throw new Error('network timeout');
+        },
+        pushTx: pushTxNone,
+        fetchTx: async () => undefined
+      })
+    ).rejects.toThrow('network timeout');
+  });
+
+  test('signs rescue P2A CPFP acceleration child via hardware signPsbt callback', async () => {
+    const { masterNode, hardwareSigner } = buildSameSeedSigners();
+    const fundingTx = new Transaction();
+    fundingTx.version = 3;
+    fundingTx.addInput(new Uint8Array(32).fill(9), 0);
+    const feeInputOutput = new Output({
+      descriptor: hardwareSigner.account,
+      index: 0,
+      network
+    });
+    fundingTx.addOutput(feeInputOutput.getScriptPubKey(), BigInt(100_000));
+
+    // Build a v3 rescue parent carrying a 241-sat P2A anchor at vout 1
+    const rescueParent = new Transaction();
+    rescueParent.version = 3;
+    rescueParent.addInput(new Uint8Array(32).fill(8), 0);
+    rescueParent.addOutput(feeInputOutput.getScriptPubKey(), BigInt(45_000));
+    rescueParent.addOutput(
+      Uint8Array.from([0x51, 0x02, 0x4e, 0x73]),
+      BigInt(241)
+    );
+
+    const changeOutput = new Output({
+      descriptor: hardwareSigner.account.replace(/\/0\/\*/g, '/1/*'),
+      index: 0,
+      network
+    });
+
+    const hardwareSignSpy = jest.fn(async (psbt: Psbt) => {
+      descriptorSigners.signBIP32({ psbt, masterNode });
+    });
+
+    const childTxHex = await createCpfpChildTxHex({
+      parentTxHex: rescueParent.toHex(),
+      parentFee: 15_200,
+      targetPackageFeeRate: 150,
+      utxosData: [
+        {
+          tx: fundingTx,
+          txHex: fundingTx.toHex(),
+          vout: 0,
+          output: feeInputOutput
+        }
+      ],
+      changeOutput,
+      signer: hardwareSigner,
+      network,
+      signPsbt: hardwareSignSpy
+    });
+    expect(hardwareSignSpy).toHaveBeenCalledTimes(1);
+    expect(childTxHex).toBeTruthy();
+    const childTx = Transaction.fromHex(childTxHex!);
+    expect(childTx.version).toBe(3);
+    expect(childTx.ins).toHaveLength(2);
   });
 });

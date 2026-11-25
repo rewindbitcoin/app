@@ -3,7 +3,7 @@
 
 import React, { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { networks } from 'bitcoinjs-lib';
+import { networkMapping } from '../lib/network';
 import {
   buildLedgerSignerFromSelection,
   isLedgerUserRejection,
@@ -22,10 +22,10 @@ export default function SpeculosWalletSetup() {
   const { t } = useTranslation();
 
   const readProfile = useCallback<HardwareWalletSetupProps['readProfile']>(
-    ({ discoverAccounts, onStep }) =>
+    ({ networkId, discoverAccounts, onStep }) =>
       readLedgerOnboardingProfile({
         transport: { default: SpeculosTransport },
-        network: networks.regtest,
+        network: networkMapping[networkId],
         discoverAccounts,
         onStep
       }),

@@ -119,6 +119,19 @@ export default {
       'Review and register the "Rewind Vault" policy on your device to spend this unfrozen vault.',
     approveTriggerCpfpTx:
       'Review and sign the unfreeze fee transaction on your device. The 0-sat P2A anchor appears as an external input.',
+    approveRescueCpfpTx:
+      'Review and sign the rescue fee transaction on your device. The P2A anchor appears as an external input.',
+    pendingBroadcastBanner:
+      'A signed vault is waiting to finish broadcasting. Retry to submit the exact same package without signing again.',
+    discardPendingBroadcast: 'Discard',
+    discardPendingBroadcastConfirmTitle: 'Discard pending vault?',
+    discardPendingBroadcastConfirmMessage:
+      'Only discard this if the vault funding transaction was never broadcast. If it was already sent, keep it and retry broadcast so the encrypted backup is published.',
+    alreadyAddedBadge: 'Already in Rewind ({{walletName}})',
+    duplicateAccountNotice:
+      'This account is already added as "{{walletName}}". Open the existing wallet or choose another account.',
+    openExistingWallet: 'Open existing wallet',
+    networkLabel: 'Network',
     verifyAddressOnDevice: 'Verify address on device',
     verifyAddressHint:
       'Compare and confirm the address displayed on your device.',

@@ -1,16 +1,18 @@
 // Copyright (C) 2026 Jose-Luis Landabaso - https://rewindbitcoin.com
 // Licensed under the GNU GPL v3 or later. See the LICENSE file for details.
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   useNavigation,
   useRoute,
   type RouteProp
 } from '@react-navigation/native';
 import { Platform, Pressable, Text, View } from 'react-native';
+import AntDesign from '@expo/vector-icons/AntDesign';
 import { useTranslation } from 'react-i18next';
 import { v4 as uuid } from 'uuid';
 import { ElectrumExplorer, EsploraExplorer } from '@bitcoinerlab/explorer';
+import { SERIALIZABLE, getAsync } from '../../common/lib/storage';
 import { Button, KeyboardAwareScrollView } from '../../common/ui';
 import { useLocalization } from '../hooks/useLocalization';
 import { useSettings } from '../hooks/useSettings';
@@ -21,15 +23,18 @@ import {
   type HardwareReserveMode
 } from '../lib/backup/onchain';
 import { formatBtc } from '../lib/btcRates';
-import type {
-  HardwareOnboardingProfile,
-  HardwareOnboardingStep
+import {
+  findDuplicateHardwareAccount,
+  type ExistingHardwareWalletAccount,
+  type HardwareOnboardingProfile,
+  type HardwareOnboardingStep
 } from '../lib/hww/onboarding';
 import { networkMapping, type NetworkId } from '../lib/network';
 import { defaultSettings } from '../lib/settings';
 import { electrumParams, getAPIs } from '../lib/walletDerivedData';
-import type { Signers, Wallet } from '../lib/wallets';
+import { walletTitle, type Signers, type Wallet } from '../lib/wallets';
 import type { NavigationPropsByScreenId, RootStackParamList } from '../screens';
+import NetworksModal from './NetworksModal';
 
 export type BuiltHardwareWalletSigners = {
   signers: Signers;
@@ -43,8 +48,14 @@ export type HardwareWalletSetupProps = {
   deviceLabel: string;
   /** Optional custom setup intro; defaults to vendor-agnostic copy. */
   description?: string;
-  /** Network to scan and bind to the created wallet. */
+  /** Initial network to scan and bind to the created wallet. */
   networkId: NetworkId;
+  /**
+   * When true, renders Rewind's network selector (`NetworksModal`) before
+   * connecting so the user can choose BITCOIN / TESTNET / TAPE / REGTEST.
+   * Disabled for dev-only fixed-network transports such as Speculos regtest.
+   */
+  allowNetworkSelection?: boolean;
   /**
    * Reserve strategy for this hardware wallet:
    * - `'same-device'` (default): Rewind keeps vault reserves on a separate
@@ -55,6 +66,7 @@ export type HardwareWalletSetupProps = {
   reserveMode?: HardwareReserveMode;
   /** Opens a device session and reads the public onboarding profile. */
   readProfile: (options: {
+    networkId: NetworkId;
     discoverAccounts: (
       getAccountKeyRoot: (account: number) => Promise<string>
     ) => Promise<DiscoveredHardwareAccountsResult>;
@@ -77,6 +89,7 @@ export default function HardwareWalletSetup({
   deviceLabel,
   description,
   networkId,
+  allowNetworkSelection = false,
   reserveMode = 'same-device',
   readProfile,
   buildWalletSigners,
@@ -85,9 +98,16 @@ export default function HardwareWalletSetup({
   const { t } = useTranslation();
   const { locale, currency } = useLocalization();
   const { settings } = useSettings();
-  const { onWallet } = useWallet();
+  const { onWallet, wallets } = useWallet();
   const { params } = useRoute<RouteProp<RootStackParamList, 'NEW_WALLET'>>();
   const navigation = useNavigation<NavigationPropsByScreenId['NEW_WALLET']>();
+  const [selectedNetworkId, setSelectedNetworkId] =
+    useState<NetworkId>(networkId);
+  const [networkModalVisible, setNetworkModalVisible] =
+    useState<boolean>(false);
+  const [existingAccounts, setExistingAccounts] = useState<
+    ExistingHardwareWalletAccount[]
+  >([]);
   const [status, setStatus] = useState<
     'idle' | HardwareOnboardingStep | 'saving'
   >('idle');
@@ -98,12 +118,64 @@ export default function HardwareWalletSetup({
 
   const busy = status !== 'idle';
   const activeSettings = settings ?? defaultSettings;
-  const network = networkMapping[networkId];
+  const network = networkMapping[selectedNetworkId];
+
+  // Load public watch-only hardware accounts on the chosen network (no biometrics)
+  // so onboarding can flag accounts already managed in Rewind.
+  useEffect(() => {
+    let cancelled = false;
+    if (!wallets) {
+      setExistingAccounts([]);
+      return;
+    }
+    const candidates = Object.values(wallets).filter(
+      w =>
+        w.networkId === selectedNetworkId &&
+        w.signersEncryption === 'NONE' &&
+        w.signersStorageEngine !== 'SECURESTORE'
+    );
+    Promise.all(
+      candidates.map(async w => {
+        try {
+          const storedSigners = (await getAsync(
+            `SIGNERS_${w.walletId}`,
+            SERIALIZABLE,
+            w.signersStorageEngine
+          )) as Signers | undefined;
+          const primary = storedSigners?.[0];
+          if (primary && primary.type !== 'SOFTWARE') {
+            return {
+              walletId: w.walletId,
+              walletName: walletTitle(w, wallets, t),
+              networkId: w.networkId,
+              masterFingerprint: primary.masterFingerprint,
+              account: primary.account
+            } satisfies ExistingHardwareWalletAccount;
+          }
+        } catch {}
+        return undefined;
+      })
+    ).then(results => {
+      if (!cancelled) {
+        setExistingAccounts(
+          results.filter(
+            (item): item is ExistingHardwareWalletAccount => item !== undefined
+          )
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [wallets, selectedNetworkId, t]);
 
   const discoverAccounts = async (
     getAccountKeyRoot: (account: number) => Promise<string>
   ): Promise<DiscoveredHardwareAccountsResult> => {
-    const { electrumAPI, esploraAPI } = getAPIs(networkId, activeSettings);
+    const { electrumAPI, esploraAPI } = getAPIs(
+      selectedNetworkId,
+      activeSettings
+    );
     if (Platform.OS === 'web' ? !esploraAPI : !electrumAPI)
       throw new Error('Explorer endpoint unavailable');
     const explorer =
@@ -142,6 +214,7 @@ export default function HardwareWalletSetup({
     setError('');
     try {
       const nextProfile = await readProfile({
+        networkId: selectedNetworkId,
         discoverAccounts,
         onStep: step => {
           if (navigation.isFocused()) setStatus(step);
@@ -151,7 +224,31 @@ export default function HardwareWalletSetup({
       const detectedUserAccounts = nextProfile.discoveryResult.accounts.filter(
         entry => entry.role === 'user'
       );
+      const isDuplicate = (
+        externalDescriptor: (typeof nextProfile.discoveryResult.accounts)[number]['externalDescriptor']
+      ) =>
+        Boolean(
+          findDuplicateHardwareAccount({
+            existingAccounts,
+            networkId: selectedNetworkId,
+            masterFingerprint: nextProfile.masterFingerprint,
+            accountDescriptor: externalDescriptor
+          })
+        );
+      const hasAnyDuplicate = nextProfile.discoveryResult.accounts.some(
+        entry =>
+          entry.role !== 'reserve' && isDuplicate(entry.externalDescriptor)
+      );
+      const firstFreshUser = detectedUserAccounts.find(
+        entry => !isDuplicate(entry.externalDescriptor)
+      );
+      const firstFreshSelectable = nextProfile.discoveryResult.accounts.find(
+        entry =>
+          entry.role !== 'reserve' && !isDuplicate(entry.externalDescriptor)
+      );
       const firstSelectable =
+        firstFreshUser ??
+        firstFreshSelectable ??
         detectedUserAccounts[0] ??
         nextProfile.discoveryResult.accounts.find(
           entry => entry.role !== 'reserve'
@@ -160,7 +257,8 @@ export default function HardwareWalletSetup({
       setSelectedAccount(firstSelectable?.account ?? 0);
       setShowAccountPicker(
         detectedUserAccounts.length > 1 ||
-          nextProfile.discoveryResult.multipleReserveAccountsDetected
+          nextProfile.discoveryResult.multipleReserveAccountsDetected ||
+          hasAnyDuplicate
       );
     } catch (err) {
       if (navigation.isFocused()) {
@@ -184,6 +282,22 @@ export default function HardwareWalletSetup({
       ) ?? [],
     [profile]
   );
+  const duplicateByAccount = useMemo(() => {
+    const map: Record<number, ExistingHardwareWalletAccount> = {};
+    if (!profile) return map;
+    for (const entry of profile.discoveryResult.accounts) {
+      if (entry.role === 'reserve') continue;
+      const dup = findDuplicateHardwareAccount({
+        existingAccounts,
+        networkId: selectedNetworkId,
+        masterFingerprint: profile.masterFingerprint,
+        accountDescriptor: entry.externalDescriptor
+      });
+      if (dup) map[entry.account] = dup;
+    }
+    return map;
+  }, [existingAccounts, profile, selectedNetworkId]);
+
   const canToggleAccountPicker = useMemo(() => {
     if (!profile) return false;
     const selectableCount = profile.discoveryResult.accounts.filter(
@@ -198,12 +312,23 @@ export default function HardwareWalletSetup({
       ),
     [profile, selectedAccount]
   );
+  const selectedDuplicate = duplicateByAccount[selectedAccount];
 
   const openWallet = async () => {
     if (!profile) return;
     setStatus('saving');
     setError('');
     try {
+      if (selectedDuplicate && wallets?.[selectedDuplicate.walletId]) {
+        const existingWallet = wallets[selectedDuplicate.walletId]!;
+        await onWallet({ wallet: existingWallet });
+        if (navigation.isFocused())
+          navigation.replace('WALLET_HOME', {
+            walletId: existingWallet.walletId
+          });
+        return;
+      }
+
       const { walletId } = params;
       const {
         signers,
@@ -223,7 +348,7 @@ export default function HardwareWalletSetup({
             : deviceLabel,
         creationEpoch: Math.floor(Date.now() / 1000),
         version: defaultSettings.WALLETS_DATA_VERSION,
-        networkId,
+        networkId: selectedNetworkId,
         reserveAccountIndex,
         signersEncryption,
         signersStorageEngine,
@@ -266,6 +391,10 @@ export default function HardwareWalletSetup({
         ? t('hardwareWallet.discoveringReserveAccount')
         : null;
 
+  const capitalizedNetworkId =
+    selectedNetworkId.charAt(0).toUpperCase() +
+    selectedNetworkId.slice(1).toLowerCase();
+
   return (
     <KeyboardAwareScrollView
       contentInsetAdjustmentBehavior="automatic"
@@ -277,6 +406,37 @@ export default function HardwareWalletSetup({
         <Text className="text-base text-slate-600">
           {description ?? t('hardwareWallet.setupDescription')}
         </Text>
+
+        {allowNetworkSelection && !profile && (
+          <View className="rounded-xl border border-slate-200 bg-white px-4 py-3 flex-row items-center justify-between gap-4">
+            <Text className="text-sm font-medium text-slate-700">
+              {t('hardwareWallet.networkLabel')}
+            </Text>
+            <Pressable
+              testID="hardware-network-selector"
+              disabled={busy}
+              onPress={() => setNetworkModalVisible(true)}
+              className="flex-row items-center gap-2"
+            >
+              <Text className="text-sm font-medium text-primary">
+                {selectedNetworkId === 'BITCOIN'
+                  ? t('network.realBitcoin')
+                  : t('network.testOn', { networkId: capitalizedNetworkId })}
+              </Text>
+              <AntDesign name="right" size={12} color="#3b82f6" />
+            </Pressable>
+            <NetworksModal
+              isVisible={networkModalVisible}
+              networkId={selectedNetworkId}
+              onSelect={nextId => {
+                setSelectedNetworkId(nextId);
+                setNetworkModalVisible(false);
+              }}
+              onClose={() => setNetworkModalVisible(false)}
+            />
+          </View>
+        )}
+
         {statusHint && (
           <Text className="text-sm text-primary font-medium">{statusHint}</Text>
         )}
@@ -308,6 +468,7 @@ export default function HardwareWalletSetup({
                     entry.role === 'empty' && userAccounts.length > 0;
                   const isSelected =
                     !isReserve && entry.account === selectedAccount;
+                  const duplicate = duplicateByAccount[entry.account];
                   return (
                     <Pressable
                       key={entry.account}
@@ -343,6 +504,13 @@ export default function HardwareWalletSetup({
                               {t('hardwareWallet.reserveAccountBadge')}
                             </Text>
                           )}
+                          {duplicate && (
+                            <Text className="text-xs text-primary mt-1">
+                              {t('hardwareWallet.alreadyAddedBadge', {
+                                walletName: duplicate.walletName
+                              })}
+                            </Text>
+                          )}
                         </View>
                         {entry.role === 'user' && (
                           <Text className="text-sm font-medium text-slate-800">
@@ -354,7 +522,8 @@ export default function HardwareWalletSetup({
                   );
                 })}
                 {userAccounts.length <= 1 &&
-                  !profile.discoveryResult.multipleReserveAccountsDetected && (
+                  !profile.discoveryResult.multipleReserveAccountsDetected &&
+                  Object.keys(duplicateByAccount).length === 0 && (
                     <Button
                       mode="text"
                       disabled={busy}
@@ -394,13 +563,29 @@ export default function HardwareWalletSetup({
               )
             )}
 
+            {selectedDuplicate && (
+              <View className="rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5">
+                <Text className="text-xs text-blue-900">
+                  {t('hardwareWallet.duplicateAccountNotice', {
+                    walletName: selectedDuplicate.walletName
+                  })}
+                </Text>
+              </View>
+            )}
+
             <Button
-              testID="open-hardware-wallet"
+              testID={
+                selectedDuplicate
+                  ? 'open-existing-hardware-wallet'
+                  : 'open-hardware-wallet'
+              }
               loading={status === 'saving'}
               disabled={busy}
               onPress={openWallet}
             >
-              {t('hardwareWallet.openWallet')}
+              {selectedDuplicate
+                ? t('hardwareWallet.openExistingWallet')
+                : t('hardwareWallet.openWallet')}
             </Button>
           </>
         ) : (

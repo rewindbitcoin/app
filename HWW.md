@@ -412,13 +412,22 @@ The flow reads the public watch-only profile from the Ledger device **silently
   same `reserveKeyRoot` derivation, backup, and discovery primitives.
 - Vendor-agnostic onboarding and multi-account selection live in
   `src/app/lib/hww/onboarding.ts` (`readHardwareOnboardingProfile`,
-  `resolveHardwareOnboardingSelection`), `src/app/components/HardwareWalletSetup.tsx`,
+  `resolveHardwareOnboardingSelection`, `findDuplicateHardwareAccount`),
+  `src/app/components/HardwareWalletSetup.tsx` (with optional `NetworksModal`
+  selection and duplicate account detection / direct open of existing wallets),
   and `HardwareSignerBase` in `src/app/lib/wallets.ts`. Device adapters only
   supply `{ getMasterFingerprint, getXpub }`, `buildWalletSigners`, and an
   optional `reserveMode: 'same-device' | 'external-aux'` (`'external-aux'` skips
   allocating an extra reserve account on the hardware device when paired with an
   auxiliary software wallet). `SpeculosWalletSetup.tsx` is a thin dev-only
   wrapper over `HardwareWalletSetup.tsx`.
+- Durable pre-broadcast package persistence lives in
+  `src/app/lib/hww/pendingVaultPackage.ts` (`broadcastOrResumeVaultPackage` +
+  `PENDING_HARDWARE_VAULT_<walletId>`): signed & locally verified hardware vault
+  packages are saved before broadcast and survive app restarts, resuming
+  partial broadcasts (backup-only or already-broadcast) from `WalletHomeScreen`
+  without re-signing duplicate vaults. Both unfreeze CPFP and rescue CPFP
+  acceleration delegate signing to `signHardwarePsbt`.
 - Public registration receipts (`policyId` + `policyHmac`) are cached on the
   watch-only `Signer` (`ledgerPolicies`) solely for `Rewind Vault` Miniscript
   spends; the recovery secret path `m/1073'/coin_type'/2'` is never cached or

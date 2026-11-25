@@ -24,8 +24,10 @@ import {
 import { wipeBytes } from '../backup/recoverySecret';
 
 export {
+  findDuplicateHardwareAccount,
   readHardwareOnboardingProfile,
   resolveHardwareOnboardingSelection,
+  type ExistingHardwareWalletAccount,
   type HardwareOnboardingProfile,
   type HardwareOnboardingReader,
   type HardwareOnboardingStep

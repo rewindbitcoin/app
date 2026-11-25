@@ -41,6 +41,11 @@ import {
   type Wallets
 } from '../lib/wallets';
 import { exportHardwareRecoverySecret } from '../lib/hww/hardwareSigner';
+import {
+  broadcastOrResumeVaultPackage,
+  getPendingHardwareVaultStorageKey,
+  type PendingHardwareVaultPackage
+} from '../lib/hww/pendingVaultPackage';
 import { wipeBytes } from '../lib/backup/recoverySecret';
 import { electrumParams, getAPIs } from '../lib/walletDerivedData';
 import { networkMapping, type NetworkId } from '../lib/network';
@@ -63,7 +68,13 @@ import React, {
 } from 'react';
 import { shallowEqualObjects } from 'shallow-equal';
 import type { Wallet } from '../lib/wallets';
-import { SERIALIZABLE, STRING, deleteAsync } from '../../common/lib/storage';
+import {
+  SERIALIZABLE,
+  STRING,
+  deleteAsync,
+  getAsync,
+  setAsync
+} from '../../common/lib/storage';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -378,6 +389,9 @@ export type WalletContextType = {
   recoverHardwareVaults: (options?: {
     onStep?: (step: 'connect' | 'recoverySecret' | 'scanning') => void;
   }) => Promise<{ recoveredCount: number; addedCount: number }>;
+  pendingHardwareVault: PendingHardwareVaultPackage | undefined;
+  savePendingHardwareVault: (pkg: PendingHardwareVaultPackage) => Promise<void>;
+  clearPendingHardwareVault: () => Promise<void>;
   txPushAndUpdateStates: (
     txHex: string,
     customWalletChangeToTrack?: DescriptorWithIndex
@@ -605,6 +619,50 @@ const WalletProviderRaw = ({
   }, [rawSigners, activeWallet?.networkId, activeWallet?.reserveAccountIndex]);
   const hardwareAccountOnly =
     signers?.[0] !== undefined && signers[0].type !== 'SOFTWARE';
+
+  const [pendingHardwareVault, setPendingHardwareVaultState] = useState<
+    PendingHardwareVaultPackage | undefined
+  >(undefined);
+
+  useEffect(() => {
+    const walletId = activeWallet?.walletId;
+    if (walletId === undefined || !hardwareAccountOnly) {
+      setPendingHardwareVaultState(undefined);
+      return;
+    }
+    let cancelled = false;
+    getAsync(getPendingHardwareVaultStorageKey(walletId), SERIALIZABLE)
+      .then(stored => {
+        if (!cancelled)
+          setPendingHardwareVaultState(
+            stored as PendingHardwareVaultPackage | undefined
+          );
+      })
+      .catch(err => {
+        console.warn('Could not load pending hardware vault package', err);
+        if (!cancelled) setPendingHardwareVaultState(undefined);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWallet?.walletId, hardwareAccountOnly]);
+
+  const savePendingHardwareVault = useCallback(
+    async (pkg: PendingHardwareVaultPackage) => {
+      const walletId = activeWallet?.walletId;
+      if (walletId === undefined) return;
+      await setAsync(getPendingHardwareVaultStorageKey(walletId), pkg);
+      setPendingHardwareVaultState(pkg);
+    },
+    [activeWallet?.walletId]
+  );
+
+  const clearPendingHardwareVault = useCallback(async () => {
+    const walletId = activeWallet?.walletId;
+    if (walletId === undefined) return;
+    await deleteAsync(getPendingHardwareVaultStorageKey(walletId));
+    setPendingHardwareVaultState(undefined);
+  }, [activeWallet?.walletId]);
 
   // When to init `DISCOVERY_${walletId}`, `VAULTS_${walletId}`,
   //`VAULTS_STATUSES_${walletId}` and `ACCOUNTS_${walletId}`
@@ -2085,7 +2143,8 @@ const WalletProviderRaw = ({
         deleteAsync(`VAULTS_${idToDelete}`),
         deleteAsync(`VAULTS_STATUSES_${idToDelete}`),
         deleteAsync(`ACCOUNTS_${idToDelete}`),
-        deleteAsync(`LABELS_${idToDelete}`)
+        deleteAsync(`LABELS_${idToDelete}`),
+        deleteAsync(getPendingHardwareVaultStorageKey(idToDelete))
       ]);
       const { [idToDelete]: walletToDelete, ...remainingWallets } = wallets;
       void walletToDelete;
@@ -2167,7 +2226,8 @@ const WalletProviderRaw = ({
           deleteAsync(`VAULTS_${walletDst.walletId}`),
           deleteAsync(`VAULTS_STATUSES_${walletDst.walletId}`),
           deleteAsync(`ACCOUNTS_${walletDst.walletId}`),
-          deleteAsync(`LABELS_${walletDst.walletId}`)
+          deleteAsync(`LABELS_${walletDst.walletId}`),
+          deleteAsync(getPendingHardwareVaultStorageKey(walletDst.walletId))
         ]);
         if (walletIdRef.current !== walletDst.walletId) {
           logOut();
@@ -3543,10 +3603,20 @@ const WalletProviderRaw = ({
           );
         }
       }
-      await pushTxPackage({
-        parentTxHex: vault.vaultTxHex,
-        childTxHex: backupTxHex
-      });
+      if (prebuiltBackupTxHex && discovery) {
+        await broadcastOrResumeVaultPackage({
+          vault,
+          backupTxHex,
+          pushTxPackage,
+          pushTx,
+          fetchTx: txId => discovery.getExplorer().fetchTx(txId)
+        });
+      } else {
+        await pushTxPackage({
+          parentTxHex: vault.vaultTxHex,
+          childTxHex: backupTxHex
+        });
+      }
       if (accountToTrack) await fetchAccount(accountToTrack);
       const updatedAccounts = accountToTrack
         ? await ensureAccountTracked(accountToTrack)
@@ -3575,6 +3645,8 @@ const WalletProviderRaw = ({
       fetchAccount,
       ensureAccountTracked,
       signers,
+      discovery,
+      pushTx,
       pushTxPackage,
       accounts,
       tipHeight,
@@ -3714,6 +3786,9 @@ const WalletProviderRaw = ({
         walletsUnrecoveredHardwareVaultsCount[activeWallet.walletId]) ||
       0,
     recoverHardwareVaults,
+    pendingHardwareVault,
+    savePendingHardwareVault,
+    clearPendingHardwareVault,
     txPushAndUpdateStates,
     syncBlockchain,
     syncingBlockchain: !!(

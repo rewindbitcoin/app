@@ -10,6 +10,7 @@ import {
   type HardwareReserveMode
 } from '../backup/onchain';
 import { getReserveAccountExternalDescriptor } from '../backup/reserveAccount';
+import type { NetworkId } from '../network';
 import {
   DEFAULT_PRIMARY_RESERVE_ACCOUNT,
   getReserveAccountPath,
@@ -164,4 +165,37 @@ export function resolveHardwareOnboardingSelection({
     reserveKeyRoot,
     reserveAccountIndex
   };
+}
+
+export type ExistingHardwareWalletAccount = {
+  walletId: number;
+  walletName: string;
+  networkId: NetworkId;
+  masterFingerprint: string;
+  account: Account;
+};
+
+/**
+ * Checks whether the `(networkId, masterFingerprint, accountDescriptor)` triple
+ * is already managed by an existing wallet in Rewind, so onboarding can warn
+ * and offer opening the existing wallet instead of creating a duplicate.
+ */
+export function findDuplicateHardwareAccount({
+  existingAccounts,
+  networkId,
+  masterFingerprint,
+  accountDescriptor
+}: {
+  existingAccounts: readonly ExistingHardwareWalletAccount[];
+  networkId: NetworkId;
+  masterFingerprint: string;
+  accountDescriptor: Account;
+}): ExistingHardwareWalletAccount | undefined {
+  const normalizedFp = masterFingerprint.toLowerCase();
+  return existingAccounts.find(
+    item =>
+      item.networkId === networkId &&
+      item.masterFingerprint.toLowerCase() === normalizedFp &&
+      item.account === accountDescriptor
+  );
 }

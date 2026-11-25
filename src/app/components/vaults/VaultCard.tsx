@@ -146,8 +146,10 @@ const RawVault = ({
   const navigation = useNavigation<NavigationPropsByScreenId['WALLET_HOME']>();
   const [isTriggerBeingHandled, setIsTriggerBeingHandled] =
     useState<boolean>(false);
-  const [hardwareSignStep, setHardwareSignStep] =
-    useState<HardwareSignStep | null>(null);
+  const [hardwareSignPrompt, setHardwareSignPrompt] = useState<{
+    step: HardwareSignStep;
+    action: 'trigger' | 'rescue';
+  } | null>(null);
 
   const { t } = useTranslation();
   const toast = useToast();
@@ -384,7 +386,8 @@ const RawVault = ({
                           signer: bumpSigner,
                           network,
                           psbt,
-                          onStep: setHardwareSignStep,
+                          onStep: step =>
+                            setHardwareSignPrompt({ step, action: 'trigger' }),
                           onPoliciesUpdated: updateLedgerPolicies
                         });
                       } catch (signError) {
@@ -392,7 +395,7 @@ const RawVault = ({
                           throw new Error(t('hardwareWallet.policyDeclined'));
                         throw signError;
                       } finally {
-                        setHardwareSignStep(null);
+                        setHardwareSignPrompt(null);
                       }
                     }
                   }
@@ -470,7 +473,7 @@ const RawVault = ({
         };
         updateVaultStatus(vault.vaultId, newVaultStatus);
       } finally {
-        setHardwareSignStep(null);
+        setHardwareSignPrompt(null);
         setIsTriggerBeingHandled(false);
       }
     },
@@ -663,14 +666,37 @@ const RawVault = ({
               },
               network
             );
+            const rescueBumpSigner = rescueData.p2aBumpPlan.signer;
             const childTxHex = await createCpfpChildTxHex({
               parentTxHex: rescueData.parentTxHex,
               parentFee: rescueData.parentFee,
               targetPackageFeeRate: rescueData.actionFeeRate,
               utxosData: rescueData.p2aBumpPlan.txosData,
               changeOutput,
-              signer: rescueData.p2aBumpPlan.signer,
-              network
+              signer: rescueBumpSigner,
+              network,
+              ...(rescueBumpSigner.type !== 'SOFTWARE'
+                ? {
+                    signPsbt: async psbt => {
+                      try {
+                        await signHardwarePsbt({
+                          signer: rescueBumpSigner,
+                          network,
+                          psbt,
+                          onStep: step =>
+                            setHardwareSignPrompt({ step, action: 'rescue' }),
+                          onPoliciesUpdated: updateLedgerPolicies
+                        });
+                      } catch (signError) {
+                        if (isHardwareUserRejection(signError))
+                          throw new Error(t('hardwareWallet.policyDeclined'));
+                        throw signError;
+                      } finally {
+                        setHardwareSignPrompt(null);
+                      }
+                    }
+                  }
+                : {})
             });
             if (!childTxHex)
               throw new Error('Cannot build rescue fee-bump transaction');
@@ -734,7 +760,8 @@ const RawVault = ({
       isLadderedVault,
       vaultMode,
       vaultName,
-      setWalletLabelTextsIfEmpty
+      setWalletLabelTextsIfEmpty,
+      updateLedgerPolicies
     ]
   );
 
@@ -1571,14 +1598,16 @@ const RawVault = ({
       <Modal
         headerMini
         title={t('hardwareWallet.deviceApprovalTitle')}
-        isVisible={hardwareSignStep !== null}
+        isVisible={hardwareSignPrompt !== null}
       >
         <View className="px-4 py-3 items-center gap-3">
           <ActivityIndicator size="large" />
           <Text className="text-base text-center text-slate-700">
-            {hardwareSignStep === 'connect'
+            {hardwareSignPrompt?.step === 'connect'
               ? t('hardwareWallet.connectSigner')
-              : t('hardwareWallet.approveTriggerCpfpTx')}
+              : hardwareSignPrompt?.action === 'rescue'
+                ? t('hardwareWallet.approveRescueCpfpTx')
+                : t('hardwareWallet.approveTriggerCpfpTx')}
           </Text>
         </View>
       </Modal>
