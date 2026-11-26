@@ -14,18 +14,65 @@ export const canReceiveNotifications =
   (Platform.OS === 'ios' || Platform.OS === 'android') && Device.isDevice;
 
 // Type for the data to send to the watchtower
+export type WatchtowerRegistrationVault = {
+  triggerTxIds: Array<TxId>;
+  commitment: string;
+  backupTx?: string;
+  vaultId: string;
+  vaultNumber: number;
+};
+
 export type WatchtowerRegistrationData = {
   pushToken: string;
   walletName: string;
   locale: string;
   walletUUID: string;
   watchtowerId: string;
-  vaults: Array<{
-    triggerTxIds: Array<TxId>;
-    vaultId: string;
-    vaultNumber: number;
-  }>;
+  vaults: Array<WatchtowerRegistrationVault>;
 };
+
+export function buildWatchtowerRegistrationVaults({
+  vaults,
+  vaultsStatuses,
+  watchtowerAPI
+}: {
+  vaults: Vaults;
+  vaultsStatuses: VaultsStatuses;
+  watchtowerAPI: string;
+}): Array<WatchtowerRegistrationVault> {
+  return Object.entries(vaults)
+    .filter(([vaultId]) => {
+      const status = vaultsStatuses[vaultId];
+      // Only monitor vaults that are not yet registered
+      // with current watchtower even if they've been triggered (may be
+      // a recent trigger)
+      return !status?.registeredWatchtowers?.includes(watchtowerAPI);
+    })
+    .map(([vaultId, vault]) => {
+      // Extract all trigger transaction IDs from the triggerMap
+      // (Rewind1 laddered vaults have ~80; Rewind2 P2A vaults have 1)
+      const triggerTxIds: Array<TxId> = Object.keys(vault.triggerMap).map(
+        triggerTxHex => {
+          const txInfo = vault.txMap[triggerTxHex];
+          if (!txInfo) {
+            throw new Error(
+              `Transaction info not found for trigger tx: ${triggerTxHex}`
+            );
+          }
+          return txInfo.txId;
+        }
+      );
+
+      return {
+        triggerTxIds,
+        commitment: vault.vaultTxHex,
+        ...(vault.backupTxHex ? { backupTx: vault.backupTxHex } : {}),
+        vaultId,
+        vaultNumber: getVaultNumber(vaultId, vaults)
+      };
+    })
+    .filter(vault => vault.triggerTxIds.length > 0);
+}
 
 /**
  * Retrieves the Expo push token for the device.
@@ -111,37 +158,11 @@ export async function watchVaults({
     // Get push token
     if (!pushToken) throw new Error('Cannot watchVaults without a pushToken');
 
-    const vaultsToMonitor = Object.entries(vaults)
-      .filter(([vaultId]) => {
-        const status = vaultsStatuses[vaultId];
-        // Only monitor vaults that are not yet not registered
-        // with current watchtower even if they've been triggered (may be
-        // a recent trigger)
-        return !status?.registeredWatchtowers?.includes(watchtowerAPI);
-      })
-      .map(([vaultId, vault]) => {
-        // Each vault has multiple trigger transactions (one per fee rate)
-        // Extract all trigger transaction IDs from the triggerMap
-        const triggerTxIds: Array<TxId> = Object.keys(vault.triggerMap).map(
-          triggerTxHex => {
-            const txInfo = vault.txMap[triggerTxHex];
-            if (!txInfo) {
-              throw new Error(
-                `Transaction info not found for trigger tx: ${triggerTxHex}`
-              );
-            }
-            return txInfo.txId;
-          }
-        );
-
-        return {
-          triggerTxIds,
-          commitment: vault.vaultTxHex,
-          vaultId,
-          vaultNumber: getVaultNumber(vaultId, vaults)
-        };
-      })
-      .filter(vault => vault.triggerTxIds.length > 0);
+    const vaultsToMonitor = buildWatchtowerRegistrationVaults({
+      vaults,
+      vaultsStatuses,
+      watchtowerAPI
+    });
 
     if (vaultsToMonitor.length === 0) return [];
 
@@ -166,8 +187,19 @@ export async function watchVaults({
     });
 
     if (!response.ok) {
+      let detail = response.statusText;
+      try {
+        const body = (await response.json()) as {
+          error?: string;
+          message?: string;
+        };
+        if (body?.message) detail = body.message;
+        else if (body?.error) detail = body.error;
+      } catch {
+        // Ignore non-JSON error bodies
+      }
       throw new Error(
-        `Watchtower registration failed (${response.status}): ${response.statusText}`
+        `Watchtower registration failed (${response.status}): ${detail}`
       );
     }
 

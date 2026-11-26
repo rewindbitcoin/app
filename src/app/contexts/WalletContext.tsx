@@ -830,13 +830,14 @@ const WalletProviderRaw = ({
       netStatusInit({
         networkId: activeWallet?.networkId,
         explorer: discovery.getExplorer(),
-        generate204API: hardwareAccountOnly ? undefined : generate204API,
+        generate204API:
+          hardwareAccountOnly && activeWallet?.networkId === 'REGTEST'
+            ? undefined
+            : generate204API,
         generate204CbVaultsReaderAPI: needsP2PBackupScan
           ? generate204CbVaultsReaderAPI
           : undefined,
-        generate204WatchtowerAPI: hardwareAccountOnly
-          ? undefined
-          : generate204WatchtowerAPI,
+        generate204WatchtowerAPI,
         //For Tape, we need to make sure blockstream esplora is working:
         explorerMainnet:
           activeWallet?.networkId === 'TAPE' ? explorerMainnet : undefined,
@@ -3571,7 +3572,6 @@ const WalletProviderRaw = ({
       if (vaultsStatuses[vault.vaultId])
         throw new Error(`VaultStatus for ${vault.vaultId} already exists`);
 
-      const newVaults = { ...vaults, [vault.vaultId]: vault };
       const newVaultsStatuses = {
         ...vaultsStatuses,
         [vault.vaultId]: {
@@ -3603,6 +3603,8 @@ const WalletProviderRaw = ({
           );
         }
       }
+      const storedVault: Vault = { ...vault, backupTxHex };
+      const newVaults = { ...vaults, [vault.vaultId]: storedVault };
       if (prebuiltBackupTxHex && discovery) {
         await broadcastOrResumeVaultPackage({
           vault,

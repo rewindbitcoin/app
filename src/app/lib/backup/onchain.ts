@@ -1318,6 +1318,7 @@ const restoreVaultFromOnChainBackupTx = async ({
     ),
     lockBlocks: entry.lockBlocks,
     vaultTxHex,
+    backupTxHex,
     txMap: {
       [vaultTxHex]: {
         txId: vaultTxId,

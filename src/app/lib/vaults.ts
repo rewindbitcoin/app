@@ -181,6 +181,8 @@ export type Vault = {
   lockBlocks: number;
 
   vaultTxHex: string;
+  /** Optional on-chain Rewind2 backup transaction hex (used to speed up watchtower commitment verification). */
+  backupTxHex?: string;
 
   txMap: TxMap;
   triggerMap: TriggerMap; // In laddered vaults length ~80 txs. In P2A vaults length=1

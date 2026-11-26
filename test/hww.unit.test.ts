@@ -773,7 +773,7 @@ describe('unified Rewind2 HWW + software protocol, AEAD backup, CPFP and delayed
         firstIndexToCheck: vaultIndex,
         recoverySecret
       });
-      expect(hwRestored[vault.vaultId]).toEqual(vault);
+      expect(hwRestored[vault.vaultId]).toEqual({ ...vault, backupTxHex });
     } finally {
       wipeBytes(recoverySecret);
     }

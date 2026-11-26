@@ -365,6 +365,7 @@ describe('on-chain backup unit tests', () => {
     expect(restoredVault.coldAddress).toBe(vault.coldAddress);
     expect(restoredVault.lockBlocks).toBe(vault.lockBlocks);
     expect(restoredVault.vaultTxHex).toBe(vault.vaultTxHex);
+    expect(restoredVault.backupTxHex).toBe(backupTxHex);
     expect(Object.keys(restoredVault.triggerMap)).toEqual([triggerTxHex]);
     expect(restoredVault.triggerMap[triggerTxHex]).toEqual([rescueTxHex]);
     expect(restoredVault.txMap[triggerTxHex]).toEqual(
