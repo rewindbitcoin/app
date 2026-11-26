@@ -732,11 +732,23 @@ export const getVaultActionBlocker = ({
       hasP2AChildInputs &&
       !hasUnconfirmedP2ATrucReserve;
 
-    if (isReplacement && !hasP2AChildInputs)
+    if (isReplacement && !hasP2AChildInputs) {
+      if (feeEstimates) {
+        const { tx: parentTx } = transactionFromHex(parentTxInfo.txHex);
+        const minReplacementAboveParent = Number(
+          (parentTxInfo.fee / parentTx.virtualSize() + FEE_RATE_STEP).toFixed(2)
+        );
+        if (minReplacementAboveParent > computeMaxAllowedFeeRate(feeEstimates))
+          return {
+            minimumSelectableFeeRate: null,
+            reason: 'replacementFeeAboveMaximum'
+          };
+      }
       return {
         minimumSelectableFeeRate: null,
         reason: 'noP2AReserve'
       };
+    }
     if (hasUnconfirmedP2ATrucReserve)
       return {
         minimumSelectableFeeRate: null,

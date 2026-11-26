@@ -108,7 +108,7 @@ jest.mock('../dist/src/app/lib/vaultActionTx', () => ({
     minimumSelectableFeeRate: 0.1
   })),
   getP2ATriggerInfo: () => ({ feeRate: 0.1 }),
-  getP2ARescueInfo: () => ({ feeRate: 0.1 }),
+  getP2ARescueInfo: jest.fn(() => ({ feeRate: 0.1 })),
   getAdditionalOutputValue: () => 123,
   buildVaultActionDataForFeeRate: (args: {
     selectedFeeRate: number;
@@ -138,7 +138,10 @@ import PresignedVaultAction, {
   type PresignedVaultActionProps
 } from '../dist/src/app/components/vaults/modals/PresignedVaultAction';
 import AddReserve from '../dist/src/app/components/vaults/modals/AddReserve';
-import { getVaultActionBlocker } from '../dist/src/app/lib/vaultActionTx';
+import {
+  getP2ARescueInfo,
+  getVaultActionBlocker
+} from '../dist/src/app/lib/vaultActionTx';
 import type { UtxosData } from '../dist/src/app/lib/vaults';
 import type { AddressScriptSelection } from '../dist/src/app/components/AddressScriptPicker';
 import type { SubUnit } from '../dist/src/app/lib/settings';
@@ -686,4 +689,34 @@ test('rescue funding respects units and keeps its exact QR amount; funded rescue
       { feeRate: 150 }
     );
   }
+});
+
+test('rescue acceleration without reserve targets above the already-pushed rescue fee', () => {
+  delete props.initialChildChange;
+  mockWallet.feeEstimates = { '1': 60 };
+  jest
+    .mocked(getP2ARescueInfo)
+    .mockReturnValue({ txHex: 'panic', fee: 15200, feeRate: 100 });
+  jest.mocked(getVaultActionBlocker).mockReturnValue({
+    reason: 'noP2AReserve',
+    minimumSelectableFeeRate: null
+  });
+  const fund = jest.fn();
+  props = {
+    ...props,
+    role: 'RESCUE',
+    vaultStatus: {
+      triggerTxHex: 'trigger',
+      triggerTxBlockHeight: 1,
+      panicTxHex: 'panic',
+      panicTxBlockHeight: 0
+    },
+    p2aBumpPlan: { txosData: [], hasUnconfirmedUtxos: false },
+    onReserveFundsMissing: fund
+  } as unknown as PresignedVaultActionProps;
+  const intro = render();
+  press(find(intro.props.customButtons, 'Button', 'accelerateButton'));
+  const tree = render();
+  press(find(tree, 'Button', 'wallet.vault.addReserveFundsButton'));
+  expect(fund).toHaveBeenCalledWith(100.01);
 });

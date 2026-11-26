@@ -558,6 +558,12 @@ const PresignedVaultAction = ({
     // replace it with the cheapest buildable fee; affordability gates submission.
     const initialFeeRate = preferredInitialFeeRate;
 
+    const fallbackUnfundedFeeRate = Math.max(
+      feeRateForReasonableConfirmationTime ?? MIN_FEE_RATE,
+      pushedTxHex && presignedTxInfos?.[0]
+        ? Number((presignedTxInfos[0].feeRate + 0.01).toFixed(2))
+        : MIN_FEE_RATE
+    );
     selectedFeeRate =
       feeRate !== undefined
         ? feeRate
@@ -566,7 +572,7 @@ const PresignedVaultAction = ({
           blockerReason === 'noP2AReserve' ||
           blockerReason === 'p2aReserveCannotFundMinimumPackage' ||
           blockerReason === 'noReplacementPath'
-            ? (feeRateForReasonableConfirmationTime ?? MIN_FEE_RATE)
+            ? fallbackUnfundedFeeRate
             : null));
     if (
       selectedFeeRate !== null &&

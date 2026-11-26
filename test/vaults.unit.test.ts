@@ -1140,6 +1140,55 @@ describe('vaults unit tests', () => {
     });
   });
 
+  test('getVaultActionBlocker reports replacementFeeAboveMaximum before noP2AReserve when pushed rescue already exceeds max allowed fee', () => {
+    const rescueTxHex = createSyntheticTxHex({
+      version: 3,
+      mainOutputValue: 12000,
+      p2aValue: P2A_NON_TRUC_ANCHOR_SATS
+    });
+    const rescueTx = Transaction.fromHex(rescueTxHex);
+    const rescueFee = Math.ceil(rescueTx.virtualSize() * 100);
+    const rescueInfo = {
+      txHex: rescueTxHex,
+      fee: rescueFee,
+      feeRate: rescueFee / rescueTx.virtualSize()
+    };
+
+    // Low fee environment (e.g. regtest 1 sat/vB -> max allowed 2 sat/vB):
+    // 100 sat/vB rescue is already far above max allowed; do not ask to fund a rescue wallet.
+    expect(
+      getVaultActionBlocker({
+        vaultMode: 'P2A_TRUC',
+        feeEstimates: { '1': 1, '6': 1, '144': 1 },
+        pushedTxHex: rescueTxHex,
+        presignedTxInfos: [rescueInfo],
+        p2aBumpPlan: { txosData: [], hasUnconfirmedUtxos: false },
+        coinControl: false,
+        historyData: []
+      })
+    ).toEqual({
+      reason: 'replacementFeeAboveMaximum',
+      minimumSelectableFeeRate: null
+    });
+
+    // High fee surge (1-block estimate 80 sat/vB -> max allowed 160 sat/vB > 100.01):
+    // acceleration is allowed once a temporary rescue reserve wallet is funded.
+    expect(
+      getVaultActionBlocker({
+        vaultMode: 'P2A_TRUC',
+        feeEstimates: { '1': 80, '6': 60, '144': 40 },
+        pushedTxHex: rescueTxHex,
+        presignedTxInfos: [rescueInfo],
+        p2aBumpPlan: { txosData: [], hasUnconfirmedUtxos: false },
+        coinControl: false,
+        historyData: []
+      })
+    ).toEqual({
+      reason: 'noP2AReserve',
+      minimumSelectableFeeRate: null
+    });
+  });
+
   test('estimateCpfpPackage enforces P2A_TRUC child size limit', () => {
     const network = networks.regtest;
     const changeOutput = createAddressOutput(DUMMY_ADDRESS(network), network);
