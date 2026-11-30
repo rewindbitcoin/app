@@ -29,8 +29,9 @@ import {
   PRESIGNED_RESCUE_FEERATE
 } from '../lib/vaultFees';
 import {
+  classifyHardwareError,
   createAndSignHardwareVault,
-  isHardwareUserRejection,
+  formatHardwareErrorMessage,
   type HardwareVaultCreationStep
 } from '../lib/hww/hardwareSigner';
 import type { PendingHardwareVaultPackage } from '../lib/hww/pendingVaultPackage';
@@ -329,8 +330,12 @@ export default function HardwareVaultReview({
       if (!mountedRef.current) return;
       setStep('idle');
       let errorMessage: string;
-      if (isHardwareUserRejection(err)) {
-        errorMessage = t('hardwareWallet.policyDeclined');
+      if (classifyHardwareError(err).kind !== 'unknown') {
+        errorMessage = formatHardwareErrorMessage({
+          error: err,
+          t,
+          networkId
+        });
       } else {
         const message = err instanceof Error ? err.message : String(err);
         errorMessage = message.startsWith(

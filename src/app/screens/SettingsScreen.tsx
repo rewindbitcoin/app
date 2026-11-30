@@ -40,7 +40,7 @@ import {
   WALLETS
 } from '../screens';
 import { exportLabels, exportWallet } from '../lib/backup/walletExport';
-import { isHardwareUserRejection } from '../lib/hww/hardwareSigner';
+import { formatHardwareErrorMessage } from '../lib/hww/hardwareSigner';
 import { electrumParams, getAPIs } from '../lib/walletDerivedData';
 import { ElectrumExplorer, EsploraExplorer } from '@bitcoinerlab/explorer';
 import { NetworkId, networkMapping } from '../lib/network';
@@ -654,17 +654,23 @@ const SettingsScreen = () => {
       );
     } catch (error) {
       toast.show(
-        isHardwareUserRejection(error)
-          ? t('hardwareWallet.policyDeclined')
-          : error instanceof Error
-            ? error.message
-            : String(error),
+        formatHardwareErrorMessage({
+          error,
+          t,
+          networkId: wallet?.networkId
+        }),
         { type: 'warning', duration: 4000 }
       );
     } finally {
       setIsRecoveringHardwareVaults(false);
     }
-  }, [isRecoveringHardwareVaults, recoverHardwareVaults, t, toast]);
+  }, [
+    isRecoveringHardwareVaults,
+    recoverHardwareVaults,
+    t,
+    toast,
+    wallet?.networkId
+  ]);
 
   const openLabelsImportModal = useCallback(() => {
     batchedUpdates(() => {

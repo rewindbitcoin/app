@@ -263,7 +263,8 @@ export const calculateTx = async ({
   for (const target of targets) {
     target.output.updatePsbtAsOutput({
       psbt,
-      value: toBigInt(target.value)
+      value: toBigInt(target.value),
+      includeMetadata: target.output === changeOutput
     });
   }
   //Sign

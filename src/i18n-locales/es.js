@@ -152,7 +152,18 @@ export default {
     policyPendingTitle: 'Aprobación pendiente en el dispositivo',
     policyPendingMessage:
       'Aprueba o rechaza la solicitud en el dispositivo antes de volver atrás.',
-    policyDeclined: 'Se rechazó la aprobación en el dispositivo. No se envió nada.'
+    policyDeclined:
+      'Se rechazó la aprobación en el dispositivo. No se envió nada.',
+    deviceLocked:
+      'Tu billetera hardware está bloqueada. Desbloquéala con tu PIN e inténtalo de nuevo.',
+    appNotOpen:
+      'Abre la app {{appName}} en tu billetera hardware e inténtalo de nuevo.',
+    appOutdated:
+      'Actualiza la app {{appName}} de tu billetera hardware a la versión {{minVersion}} o superior e inténtalo de nuevo.',
+    wrongDevice:
+      'La billetera hardware conectada no coincide con esta billetera. Conecta el dispositivo dueño de esta cuenta.',
+    deviceDisconnected:
+      'No se pudo comunicar con tu billetera hardware. Revisa la conexión e inténtalo de nuevo.'
   },
   wallet: {
     vaultTab: 'Bóvedas',

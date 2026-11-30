@@ -38,6 +38,11 @@ import {
   resolveHardwareOnboardingSelection
 } from '../dist/src/app/lib/hww/onboarding';
 import {
+  classifyHardwareError,
+  formatHardwareErrorMessage,
+  isHardwareUserRejection
+} from '../dist/src/app/lib/hww/hardwareSigner';
+import {
   broadcastOrResumeVaultPackage,
   getPendingHardwareVaultStorageKey
 } from '../dist/src/app/lib/hww/pendingVaultPackage';
@@ -1450,5 +1455,247 @@ describe('unified Rewind2 HWW + software protocol, AEAD backup, CPFP and delayed
     const childTx = Transaction.fromHex(childTxHex!);
     expect(childTx.version).toBe(3);
     expect(childTx.ins).toHaveLength(2);
+  });
+
+  test('attaches BIP32 derivation only to internal change outputs in vault funding, CPFP, and regular sends', async () => {
+    const { masterNode, hardwareSigner } = buildSameSeedSigners();
+    const fundingInputOutput = new Output({
+      descriptor: hardwareSigner.account,
+      index: 0,
+      network
+    });
+    const fundingTx = new Transaction();
+    fundingTx.version = 2;
+    fundingTx.addInput(new Uint8Array(32).fill(4), 0);
+    fundingTx.addOutput(fundingInputOutput.getScriptPubKey(), BigInt(500_000));
+
+    const utxosData = [
+      {
+        tx: fundingTx,
+        txHex: fundingTx.toHex(),
+        vout: 0,
+        output: fundingInputOutput
+      }
+    ];
+    const changeDescriptor = hardwareSigner.account.replace(/\/0\/\*/g, '/1/*');
+    const changeDescriptorWithIndex = {
+      descriptor: changeDescriptor,
+      index: 3
+    };
+    const changeOutput = new Output({
+      ...changeDescriptorWithIndex,
+      network
+    });
+    const changeScriptHex = toHex(changeOutput.getScriptPubKey());
+
+    // 1. Vault creation funding PSBT: only change output gets bip32Derivation
+    let capturedVaultPsbt: Psbt | undefined;
+    const unvaultKeyExpression = await createUnvaultKeyExpression({
+      signer: hardwareSigner,
+      network
+    });
+    const randomSigner = await getRandomSigner(networkId);
+    const coldAddress = await createColdAddress(
+      fixtures.edge2edge.COLD_MNEMONIC,
+      network
+    );
+    const vaultRes = await createVault({
+      vaultedAmount: BigInt(100_000),
+      unvaultKeyExpression,
+      packageFeeRate: 2,
+      backupTxVsize: 350,
+      presignedTriggerFeeRate: 0,
+      presignedRescueFeeRate: PRESIGNED_RESCUE_FEERATE,
+      maxTriggerFeeRate: MAX_TRIGGER_FEERATE,
+      utxosData,
+      coinControl: false,
+      signer: hardwareSigner,
+      randomSigner,
+      coldAddress,
+      lockBlocks: 144,
+      changeDescriptorWithIndex,
+      vaultIndex: 0,
+      vaultMode: 'P2A_TRUC',
+      shiftFeesToBackupTx: true,
+      networkId,
+      signVaultPsbt: async psbt => {
+        capturedVaultPsbt = psbt;
+        descriptorSigners.signBIP32({ psbt, masterNode });
+      }
+    });
+    expect(typeof vaultRes).toBe('object');
+    expect(capturedVaultPsbt).toBeDefined();
+    const vaultOutCount = capturedVaultPsbt!.txOutputs.length;
+    expect(vaultOutCount).toBe(4);
+    for (let i = 0; i < vaultOutCount; i++) {
+      const outScriptHex = toHex(capturedVaultPsbt!.txOutputs[i]!.script);
+      const deriv = capturedVaultPsbt!.data.outputs[i]?.bip32Derivation;
+      if (outScriptHex === changeScriptHex) {
+        expect(deriv).toHaveLength(1);
+        expect(toHex(deriv![0]!.masterFingerprint)).toBe(
+          hardwareSigner.masterFingerprint
+        );
+        expect(deriv![0]!.path).toBe("m/84'/1'/0'/1/3");
+      } else {
+        expect(deriv).toBeUndefined();
+      }
+    }
+
+    // 2. CPFP child PSBT: change output gets bip32Derivation
+    let capturedCpfpPsbt: Psbt | undefined;
+    const rescueParent = new Transaction();
+    rescueParent.version = 3;
+    rescueParent.addInput(new Uint8Array(32).fill(5), 0);
+    rescueParent.addOutput(
+      fundingInputOutput.getScriptPubKey(),
+      BigInt(50_000)
+    );
+    rescueParent.addOutput(
+      Uint8Array.from([0x51, 0x02, 0x4e, 0x73]),
+      BigInt(241)
+    );
+    const childHex = await createCpfpChildTxHex({
+      parentTxHex: rescueParent.toHex(),
+      parentFee: 15_200,
+      targetPackageFeeRate: 150,
+      utxosData,
+      changeOutput,
+      signer: hardwareSigner,
+      network,
+      signPsbt: async psbt => {
+        capturedCpfpPsbt = psbt;
+        descriptorSigners.signBIP32({ psbt, masterNode });
+      }
+    });
+    expect(childHex).toBeTruthy();
+    expect(capturedCpfpPsbt!.data.outputs[0]?.bip32Derivation).toHaveLength(1);
+    expect(capturedCpfpPsbt!.data.outputs[0]!.bip32Derivation![0]!.path).toBe(
+      "m/84'/1'/0'/1/3"
+    );
+
+    // 3. Regular send PSBT: recipient has no derivation, change has bip32Derivation
+    let capturedSendPsbt: Psbt | undefined;
+    const sendRes = await calculateTx({
+      utxosData,
+      coinControl: false,
+      address: coldAddress,
+      feeRate: 2,
+      amount: 50_000,
+      network,
+      changeOutput,
+      signer: hardwareSigner,
+      signPsbt: async psbt => {
+        capturedSendPsbt = psbt;
+        descriptorSigners.signBIP32({ psbt, masterNode });
+      }
+    });
+    expect(sendRes).not.toBeNull();
+    expect(capturedSendPsbt!.txOutputs).toHaveLength(2);
+    for (let i = 0; i < capturedSendPsbt!.txOutputs.length; i++) {
+      const outScriptHex = toHex(capturedSendPsbt!.txOutputs[i]!.script);
+      const deriv = capturedSendPsbt!.data.outputs[i]?.bip32Derivation;
+      if (outScriptHex === changeScriptHex) {
+        expect(deriv).toHaveLength(1);
+        expect(deriv![0]!.path).toBe("m/84'/1'/0'/1/3");
+      } else {
+        expect(deriv).toBeUndefined();
+      }
+    }
+  });
+
+  test('classifies and formats Ledger APDU, app version, wrong device, and transport errors', () => {
+    const t = (key: string, params?: Record<string, string>) =>
+      params ? `${key}:${JSON.stringify(params)}` : key;
+
+    expect(classifyHardwareError({ statusCode: 0x6985 })).toEqual({
+      kind: 'userRejected'
+    });
+    expect(isHardwareUserRejection({ statusCode: 0x6985 })).toBe(true);
+    expect(
+      formatHardwareErrorMessage({
+        error: { statusCode: 0x6985 },
+        t,
+        rejectionKey: 'hardwareWallet.addressVerificationDeclined'
+      })
+    ).toBe('hardwareWallet.addressVerificationDeclined');
+
+    for (const lockedErr of [
+      { statusCode: 0x5515 },
+      { statusCode: 0x6982 },
+      Object.assign(new Error('Locked'), { name: 'LockedDeviceError' })
+    ]) {
+      expect(classifyHardwareError(lockedErr)).toEqual({
+        kind: 'deviceLocked'
+      });
+      expect(formatHardwareErrorMessage({ error: lockedErr, t })).toBe(
+        'hardwareWallet.deviceLocked'
+      );
+    }
+
+    expect(classifyHardwareError({ statusCode: 0x6e00 })).toEqual({
+      kind: 'appNotOpen'
+    });
+    expect(classifyHardwareError({ statusCode: 0x6d00 })).toEqual({
+      kind: 'appNotOpen'
+    });
+    expect(
+      formatHardwareErrorMessage({
+        error: { statusCode: 0x6e00 },
+        t,
+        networkId: 'BITCOIN'
+      })
+    ).toBe('hardwareWallet.appNotOpen:{"appName":"Bitcoin"}');
+    expect(
+      formatHardwareErrorMessage({
+        error: new Error('Open the Bitcoin Test app and try again'),
+        t,
+        networkId: 'REGTEST'
+      })
+    ).toBe('hardwareWallet.appNotOpen:{"appName":"Bitcoin Test"}');
+
+    const outdatedErr = new Error(
+      'Error: please upgrade Bitcoin to version 2.6.0'
+    );
+    expect(classifyHardwareError(outdatedErr)).toEqual({
+      kind: 'appOutdated',
+      appName: 'Bitcoin',
+      minVersion: '2.6.0'
+    });
+    expect(formatHardwareErrorMessage({ error: outdatedErr, t })).toBe(
+      'hardwareWallet.appOutdated:{"appName":"Bitcoin","minVersion":"2.6.0"}'
+    );
+
+    const wrongDeviceErr = new Error(
+      'The connected Ledger does not match this wallet'
+    );
+    expect(classifyHardwareError(wrongDeviceErr)).toEqual({
+      kind: 'wrongDevice'
+    });
+    expect(formatHardwareErrorMessage({ error: wrongDeviceErr, t })).toBe(
+      'hardwareWallet.wrongDevice'
+    );
+
+    for (const disconnectedErr of [
+      Object.assign(new Error('Device unplugged'), {
+        name: 'DisconnectedDeviceDuringOperation'
+      }),
+      Object.assign(new Error('Cancelled'), {
+        id: 'TransportOpenUserCancelled'
+      }),
+      new Error('Network request failed')
+    ]) {
+      expect(classifyHardwareError(disconnectedErr)).toEqual({
+        kind: 'disconnected'
+      });
+      expect(formatHardwareErrorMessage({ error: disconnectedErr, t })).toBe(
+        'hardwareWallet.deviceDisconnected'
+      );
+    }
+
+    const unknownErr = new Error('Something completely different');
+    expect(classifyHardwareError(unknownErr)).toEqual({ kind: 'unknown' });
+    expect(formatHardwareErrorMessage({ error: unknownErr, t })).toBe(
+      'Something completely different'
+    );
   });
 });

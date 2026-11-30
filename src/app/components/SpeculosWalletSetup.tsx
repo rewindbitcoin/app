@@ -6,9 +6,9 @@ import { useTranslation } from 'react-i18next';
 import { networkMapping } from '../lib/network';
 import {
   buildLedgerSignerFromSelection,
-  isLedgerUserRejection,
   readLedgerOnboardingProfile
 } from '../lib/hww/ledger';
+import { formatHardwareErrorMessage } from '../lib/hww/hardwareSigner';
 import SpeculosTransport from '../lib/hww/SpeculosTransport';
 import HardwareWalletSetup, {
   type HardwareWalletSetupProps
@@ -44,11 +44,11 @@ export default function SpeculosWalletSetup() {
 
   const formatError = useCallback(
     (err: unknown) =>
-      isLedgerUserRejection(err)
-        ? t('hardwareWallet.policyDeclined')
-        : err instanceof Error
-          ? err.message
-          : String(err),
+      formatHardwareErrorMessage({
+        error: err,
+        t,
+        networkId: 'REGTEST'
+      }),
     [t]
   );
 

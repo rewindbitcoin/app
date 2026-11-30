@@ -2,6 +2,7 @@
 // Licensed under the GNU GPL v3 or later. See the LICENSE file for details.
 
 import { networks, type Network, type Psbt } from 'bitcoinjs-lib';
+import type { TFunction } from 'i18next';
 import {
   LEDGER,
   type HardwareSigner,
@@ -43,11 +44,180 @@ export type HardwareVaultCreationStep =
 
 export type HardwareSignStep = 'connect' | 'registerPolicy' | 'sign';
 
+export type HardwareErrorKind =
+  | 'userRejected'
+  | 'deviceLocked'
+  | 'appNotOpen'
+  | 'appOutdated'
+  | 'wrongDevice'
+  | 'disconnected'
+  | 'unknown';
+
+export type ClassifiedHardwareError = {
+  kind: HardwareErrorKind;
+  appName?: string;
+  minVersion?: string;
+};
+
+const getErrorStatusCode = (error: unknown): number | undefined => {
+  if (
+    error !== null &&
+    typeof error === 'object' &&
+    'statusCode' in error &&
+    typeof error.statusCode === 'number'
+  )
+    return error.statusCode;
+  return undefined;
+};
+
+const getErrorNameOrId = (error: unknown): string => {
+  if (error === null || typeof error !== 'object') return '';
+  const parts: string[] = [];
+  if ('name' in error && typeof error.name === 'string') parts.push(error.name);
+  if ('id' in error && typeof error.id === 'string') parts.push(error.id);
+  return parts.join(' ');
+};
+
+const getErrorMessage = (error: unknown): string =>
+  error instanceof Error
+    ? error.message
+    : error !== null &&
+        typeof error === 'object' &&
+        'message' in error &&
+        typeof error.message === 'string'
+      ? error.message
+      : String(error ?? '');
+
+const DISCONNECTED_ERROR_NAMES = new Set([
+  'DisconnectedDevice',
+  'DisconnectedDeviceDuringOperation',
+  'CantOpenDevice',
+  'TransportOpenUserCancelled',
+  'TransportInterfaceNotAvailable',
+  'TransportRaceCondition',
+  'TransportError',
+  'AbortError'
+]);
+
+/**
+ * Classifies APDU status codes, `@ledgerhq/errors` transport errors, and
+ * `@bitcoinerlab/descriptors` Ledger app assertions into actionable categories.
+ */
+export const classifyHardwareError = (
+  error: unknown
+): ClassifiedHardwareError => {
+  const statusCode = getErrorStatusCode(error);
+  const nameOrId = getErrorNameOrId(error);
+  const message = getErrorMessage(error);
+
+  if (
+    statusCode === 0x6985 ||
+    /UserRefused/i.test(nameOrId) ||
+    /denied by the user|rejected by the user/i.test(message)
+  )
+    return { kind: 'userRejected' };
+
+  if (
+    statusCode === 0x5515 ||
+    statusCode === 0x6982 ||
+    /LockedDevice/i.test(nameOrId) ||
+    /device is locked|locked device/i.test(message)
+  )
+    return { kind: 'deviceLocked' };
+
+  const upgradeMatch = message.match(
+    /please upgrade (Bitcoin(?: Test)?) to version ([0-9.]+)/i
+  );
+  if (upgradeMatch?.[1] && upgradeMatch[2])
+    return {
+      kind: 'appOutdated',
+      appName: upgradeMatch[1],
+      minVersion: upgradeMatch[2]
+    };
+
+  const openAppMatch = message.match(/Open the (Bitcoin(?: Test)?) app/i);
+  if (
+    statusCode === 0x6e00 ||
+    statusCode === 0x6d00 ||
+    statusCode === 0x6511 ||
+    openAppMatch
+  )
+    return {
+      kind: 'appNotOpen',
+      ...(openAppMatch?.[1] ? { appName: openAppMatch[1] } : {})
+    };
+
+  if (/does not match this wallet/i.test(message))
+    return { kind: 'wrongDevice' };
+
+  if (
+    nameOrId.split(' ').some(token => DISCONNECTED_ERROR_NAMES.has(token)) ||
+    /disconnect|cant open|cannot open|failed to connect|econnrefused|network request failed|timed? ?out|no device|usb|ble|bluetooth/i.test(
+      message
+    )
+  )
+    return { kind: 'disconnected' };
+
+  return { kind: 'unknown' };
+};
+
 export const isHardwareUserRejection = (error: unknown): boolean =>
-  error !== null &&
-  typeof error === 'object' &&
-  'statusCode' in error &&
-  error.statusCode === 0x6985;
+  classifyHardwareError(error).kind === 'userRejected';
+
+type HardwareTranslator =
+  | TFunction
+  | ((key: string, params?: Record<string, string>) => string);
+
+/**
+ * Translates common hardware wallet errors (rejection, locked device, Bitcoin
+ * app closed, outdated app version, wrong device, USB/BLE disconnection) into
+ * user-friendly localized messages.
+ */
+export const formatHardwareErrorMessage = ({
+  error,
+  t,
+  networkId,
+  rejectionKey = 'hardwareWallet.policyDeclined',
+  fallbackMessage
+}: {
+  error: unknown;
+  t: HardwareTranslator;
+  networkId?: NetworkId | undefined;
+  rejectionKey?: string;
+  fallbackMessage?: string;
+}): string => {
+  const translate = t as (
+    key: string,
+    params?: Record<string, string>
+  ) => string;
+  const classified = classifyHardwareError(error);
+  const defaultAppName = networkId === 'BITCOIN' ? 'Bitcoin' : 'Bitcoin Test';
+
+  switch (classified.kind) {
+    case 'userRejected':
+      return translate(rejectionKey);
+    case 'deviceLocked':
+      return translate('hardwareWallet.deviceLocked');
+    case 'appNotOpen':
+      return translate('hardwareWallet.appNotOpen', {
+        appName: classified.appName ?? defaultAppName
+      });
+    case 'appOutdated':
+      return translate('hardwareWallet.appOutdated', {
+        appName: classified.appName ?? defaultAppName,
+        minVersion: classified.minVersion ?? '2.6.0'
+      });
+    case 'wrongDevice':
+      return translate('hardwareWallet.wrongDevice');
+    case 'disconnected':
+      return translate('hardwareWallet.deviceDisconnected');
+    case 'unknown':
+      return (
+        fallbackMessage ??
+        (error instanceof Error ? error.message : String(error))
+      );
+  }
+};
 
 // Keep the Speculos transport and dev-only Ledger adapter out of production
 // bundles until real Ledger USB/BLE transports are wired in.
@@ -287,7 +457,7 @@ export async function createAndSignHardwareVault({
                 }
               });
             } catch (error) {
-              if (isHardwareUserRejection(error)) throw error;
+              if (classifyHardwareError(error).kind !== 'unknown') throw error;
               const message =
                 error instanceof Error ? error.message : String(error);
               throw new Error(

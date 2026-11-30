@@ -62,7 +62,7 @@ import { lighten } from 'polished';
 import { useFaucet } from '../hooks/useFaucet';
 import { useWallet } from '../hooks/useWallet';
 import { walletTitle } from '../lib/wallets';
-import { isHardwareUserRejection } from '../lib/hww/hardwareSigner';
+import { formatHardwareErrorMessage } from '../lib/hww/hardwareSigner';
 import { transactionFromHex } from '../lib/bitcoin';
 import {
   getVaultCreationChangeOutputRef,
@@ -301,17 +301,23 @@ const WalletHomeScreen = () => {
       );
     } catch (err) {
       toast.show(
-        isHardwareUserRejection(err)
-          ? t('hardwareWallet.policyDeclined')
-          : err instanceof Error
-            ? err.message
-            : String(err),
+        formatHardwareErrorMessage({
+          error: err,
+          t,
+          networkId: wallet?.networkId
+        }),
         { type: 'warning', duration: 4000 }
       );
     } finally {
       setHardwareRecoveryStep('idle');
     }
-  }, [hardwareRecoveryStep, recoverHardwareVaults, t, toast]);
+  }, [
+    hardwareRecoveryStep,
+    recoverHardwareVaults,
+    t,
+    toast,
+    wallet?.networkId
+  ]);
   const [temporaryRescueVaults, setTemporaryRescueVaults] = useState<
     Set<string>
   >(() => new Set());

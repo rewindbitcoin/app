@@ -156,7 +156,17 @@ export default {
     policyPendingTitle: 'Device approval pending',
     policyPendingMessage:
       'Approve or reject the request on your device before going back.',
-    policyDeclined: 'Device approval was declined. Nothing was sent.'
+    policyDeclined: 'Device approval was declined. Nothing was sent.',
+    deviceLocked:
+      'Your hardware wallet is locked. Unlock it with your PIN and try again.',
+    appNotOpen:
+      'Open the {{appName}} app on your hardware wallet and try again.',
+    appOutdated:
+      'Update the {{appName}} app on your hardware wallet to version {{minVersion}} or newer and try again.',
+    wrongDevice:
+      'The connected hardware wallet does not match this wallet. Connect the device that owns this account.',
+    deviceDisconnected:
+      'Could not communicate with your hardware wallet. Check the connection and try again.'
   },
   wallet: {
     vaultTab: 'Vaults',

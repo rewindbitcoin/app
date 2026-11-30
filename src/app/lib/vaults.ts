@@ -503,7 +503,8 @@ export const createCpfpChildTxHex = async ({
   );
   changeOutput.updatePsbtAsOutput({
     psbt,
-    value: toBigInt(packageEstimate.childOutputValue)
+    value: toBigInt(packageEstimate.childOutputValue),
+    includeMetadata: true
   });
 
   if (utxosData.length > 0) {
@@ -1475,6 +1476,7 @@ const buildVaultTxContext = async ({
     vaultOutput,
     backupOutput,
     triggerReserveOutput,
+    changeOutput,
     selected
   };
 };
@@ -1544,6 +1546,7 @@ export const createVault = async ({
     vaultOutput,
     backupOutput,
     triggerReserveOutput,
+    changeOutput,
     selected
   } = await buildVaultTxContext({
     signer,
@@ -1598,7 +1601,8 @@ export const createVault = async ({
   for (const target of vaultTargets) {
     target.output.updatePsbtAsOutput({
       psbt: psbtVault,
-      value: target.value
+      value: target.value,
+      includeMetadata: target.output === changeOutput
     });
   }
   //Sign

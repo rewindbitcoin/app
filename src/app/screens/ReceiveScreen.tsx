@@ -22,7 +22,7 @@ import { useWallet } from '../hooks/useWallet';
 import { computeOutput } from '../lib/vaultDescriptors';
 import {
   displayHardwareAddress,
-  isHardwareUserRejection
+  formatHardwareErrorMessage
 } from '../lib/hww/hardwareSigner';
 import NoteEditorWithHelp from '../components/NoteEditorWithHelp';
 import {
@@ -227,11 +227,12 @@ export default function Receive() {
       });
     } catch (err) {
       toast.show(
-        isHardwareUserRejection(err)
-          ? t('hardwareWallet.addressVerificationDeclined')
-          : err instanceof Error
-            ? err.message
-            : String(err),
+        formatHardwareErrorMessage({
+          error: err,
+          t,
+          networkId,
+          rejectionKey: 'hardwareWallet.addressVerificationDeclined'
+        }),
         { type: 'warning', duration: 4000 }
       );
     } finally {
@@ -239,6 +240,7 @@ export default function Receive() {
     }
   }, [
     network,
+    networkId,
     receiveAddress,
     receiveDescriptorWithIndex,
     signer,

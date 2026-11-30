@@ -58,7 +58,7 @@ import { compare } from 'uint8array-tools';
 import { transactionFromHex } from '../lib/bitcoin';
 import { ensureDescriptorsFactoryInstance } from '../lib/descriptorsFactory';
 import {
-  isHardwareUserRejection,
+  formatHardwareErrorMessage,
   signHardwarePsbt,
   type HardwareSignStep
 } from '../lib/hww/hardwareSigner';
@@ -502,16 +502,19 @@ export default function Send() {
       toast.show(t('send.txSuccess'), { type: 'success' });
     } catch (err) {
       console.warn(err);
-      if (isHardwareWallet && isHardwareUserRejection(err)) {
+      if (isHardwareWallet && !txHexRef.current) {
         shouldGoBack = false;
         setIsConfirm(false);
-        toast.show(t('hardwareWallet.policyDeclined'), { type: 'warning' });
-      } else if (isHardwareWallet && !txHexRef.current) {
-        shouldGoBack = false;
-        setIsConfirm(false);
-        toast.show(err instanceof Error ? err.message : t('send.txPushError'), {
-          type: 'warning'
-        });
+        toast.show(
+          formatHardwareErrorMessage({
+            error: err,
+            t,
+            networkId,
+            fallbackMessage:
+              err instanceof Error ? err.message : t('send.txPushError')
+          }),
+          { type: 'warning' }
+        );
       } else {
         toast.show(t('send.txPushError'), { type: 'warning' });
       }
@@ -537,6 +540,7 @@ export default function Send() {
     amount,
     address,
     network,
+    networkId,
     vaults,
     pickedSendableUtxosData,
     sendableUtxosData,

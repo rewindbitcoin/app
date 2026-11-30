@@ -33,7 +33,7 @@
     "@babel/plugin-proposal-export-namespace-from": "^7.18.9",
     "@bitcoinerlab/btcmessage": "^4.0.2",
     "@bitcoinerlab/coinselect": "^2.0.2",
-    "@bitcoinerlab/descriptors": "^3.2.1",
+    "@bitcoinerlab/descriptors": "^3.3.0",
     "@bitcoinerlab/discovery": "^2.0.2",
     "@bitcoinerlab/explorer": "^1.0.1",
     "@bitcoinerlab/secp256k1": "^2.0.0",

@@ -80,7 +80,8 @@ import { transactionFromHex } from '../../lib/bitcoin';
 import { computeOutput } from '../../lib/vaultDescriptors';
 import type { FeeEstimates } from '../../lib/fees';
 import {
-  isHardwareUserRejection,
+  classifyHardwareError,
+  formatHardwareErrorMessage,
   signHardwarePsbt,
   type HardwareSignStep
 } from '../../lib/hww/hardwareSigner';
@@ -391,8 +392,14 @@ const RawVault = ({
                           onPoliciesUpdated: updateLedgerPolicies
                         });
                       } catch (signError) {
-                        if (isHardwareUserRejection(signError))
-                          throw new Error(t('hardwareWallet.policyDeclined'));
+                        if (classifyHardwareError(signError).kind !== 'unknown')
+                          throw new Error(
+                            formatHardwareErrorMessage({
+                              error: signError,
+                              t,
+                              networkId
+                            })
+                          );
                         throw signError;
                       } finally {
                         setHardwareSignPrompt(null);
@@ -688,8 +695,14 @@ const RawVault = ({
                           onPoliciesUpdated: updateLedgerPolicies
                         });
                       } catch (signError) {
-                        if (isHardwareUserRejection(signError))
-                          throw new Error(t('hardwareWallet.policyDeclined'));
+                        if (classifyHardwareError(signError).kind !== 'unknown')
+                          throw new Error(
+                            formatHardwareErrorMessage({
+                              error: signError,
+                              t,
+                              networkId
+                            })
+                          );
                         throw signError;
                       } finally {
                         setHardwareSignPrompt(null);
